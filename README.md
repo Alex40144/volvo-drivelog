@@ -23,6 +23,7 @@ Requires Node 22.6 or newer, with no npm dependencies. On Alpine, run `apk add n
    - it has a redirect URI. Any HTTPS URL you control works, even one that doesn't load, e.g. `https://localhost/volvo-callback`. You'll copy the code from the address bar.
 2. Copy the settings file and fill it in: `cp .env.example .env`.
 3. Sign in once with `npm run auth`. Open the printed link, sign in with the Volvo ID your car is linked to, then paste back the URL you land on. This creates `data/tokens.json`, which refreshes automatically.
+   Without an interactive terminal, run `npm run auth -- --start` instead, then `npm run auth -- --finish "<url>"`.
 4. Run `npm run probe` to take one snapshot of every endpoint. The raw JSON goes to `data/`.
 5. Run `npm run probe -- --watch` during a drive and during a charge. It samples location, fuel, energy, engine status and odometer every 30 seconds, so we can see how fresh each value is.
 
