@@ -1,7 +1,9 @@
 // Calls every read endpoint we care about once and saves the raw responses.
 //   npm run probe            one snapshot
-//   npm run probe -- --watch take a snapshot of location/energy/fuel/engine every 30s
-//                            (run it during a drive or a charge to see how fresh the data is)
+//   npm run probe -- --watch [--interval 30]
+//                            snapshot location/energy/fuel/engine/odometer every N seconds (default 30)
+//                            (run it during a drive or a charge to see how fresh the data is).
+//                            Each snapshot is 5 API calls; the daily limit is 10,000.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { VolvoClient, loadConfig } from "../src/volvo.ts";
@@ -24,6 +26,9 @@ const WATCH = ["engineStatus", "fuel", "energyState", "location", "odometer"];
 const cfg = loadConfig();
 const client = new VolvoClient(cfg);
 const watch = process.argv.includes("--watch");
+const iArg = process.argv.indexOf("--interval");
+const intervalSec = iArg > 0 ? Number(process.argv[iArg + 1]) : 30;
+if (!(intervalSec >= 10)) throw new Error("--interval must be at least 10 seconds");
 
 const vins = await client.vins();
 console.log(`Vehicles on this account: ${vins.length}`);
@@ -75,11 +80,11 @@ if (!watch) {
   console.log(`\nRaw responses saved to ${file}`);
 } else {
   const file = `data/watch-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`;
-  console.log(`Watching every 30s (Ctrl+C to stop). Writing ${file}`);
+  console.log(`Watching every ${intervalSec}s (Ctrl+C to stop). Writing ${file}`);
   for (;;) {
     console.log(`\n${new Date().toLocaleTimeString()}`);
     const snap = await snapshot(WATCH);
     writeFileSync(file, JSON.stringify(snap) + "\n", { flag: "a" });
-    await new Promise((r) => setTimeout(r, 30_000));
+    await new Promise((r) => setTimeout(r, intervalSec * 1000));
   }
 }
