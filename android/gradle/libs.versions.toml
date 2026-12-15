@@ -1,0 +1,15 @@
+# Bump these to whatever your Android Studio suggests; nothing here is version-sensitive.
+[versions]
+agp = "8.13.0"
+kotlin = "2.2.20"
+carApp = "1.7.0"
+coreKtx = "1.16.0"
+
+[libraries]
+car-app = { module = "androidx.car.app:app", version.ref = "carApp" }
+car-app-automotive = { module = "androidx.car.app:app-automotive", version.ref = "carApp" }
+core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
