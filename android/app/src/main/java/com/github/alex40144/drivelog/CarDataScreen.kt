@@ -62,7 +62,7 @@ class CarDataScreen(ctx: CarContext) : Screen(ctx) {
         val builder = ListTemplate.Builder().setHeaderAction(Action.BACK)
         if (all == null) return builder.setTitle("Car data").setLoading(true).build()
 
-        val size = pageSize() - 1 // room for the previous/next rows
+        val size = pageSize() - 2 // room for the previous and next rows
         val pages = maxOf(1, (all.size + size - 1) / size)
         if (page >= pages) page = pages - 1
         val slice = all.drop(page * size).take(size)
