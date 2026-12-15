@@ -234,7 +234,13 @@ export class Logger {
   /** Tariff for a moment: the latest dated tariff in the DB, else the one from .env. */
   private tariffAt(at: Date): Tariff | undefined {
     const tz = this.cfg.tariff?.timeZone ?? "Europe/London";
-    const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(at); // YYYY-MM-DD
+    // YYYY-MM-DD from parts: Alpine's ICU lacks en-CA and would fall back to "MM/DD/YYYY".
+    const p = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" })
+        .formatToParts(at)
+        .map((x) => [x.type, x.value]),
+    );
+    const localDate = `${p.year}-${p.month}-${p.day}`;
     const row = this.db
       .prepare("SELECT spec FROM tariffs WHERE valid_from <= ? ORDER BY valid_from DESC, id DESC LIMIT 1")
       .get(localDate) as { spec: string } | undefined;
