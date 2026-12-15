@@ -43,6 +43,35 @@ object Uploader {
         }
     }
 
+    /** Sends one snapshot of every readable car property to /api/cardata. */
+    fun uploadCarData(context: Context, items: List<CarData.Item>) {
+        if (BuildConfig.INGEST_URL.isBlank()) return
+        val arr = JSONArray()
+        for (i in items) {
+            arr.put(JSONObject().put("name", i.name).put("id", i.id).put("available", i.available).put("value", i.value)
+                .put("raw", i.raw?.let { CarData.format(-1, it) } ?: JSONObject.NULL))
+        }
+        val body = JSONObject().put("t", System.currentTimeMillis()).put("items", arr).toString().toByteArray()
+        try {
+            val url = URL(BuildConfig.INGEST_URL.replace(Regex("/api/points/?$"), "/api/cardata"))
+            val conn = url.openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 30_000
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("Authorization", "Bearer ${BuildConfig.INGEST_TOKEN}")
+                conn.outputStream.use { it.write(body) }
+                Log.i(TAG, "car data snapshot -> HTTP ${conn.responseCode}")
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "car data upload failed", e)
+        }
+    }
+
     private fun post(points: List<PointStore.Point>): Boolean {
         val arr = JSONArray()
         for (p in points) {

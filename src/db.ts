@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS gps_points (
   received_at TEXT NOT NULL
 );
 
+-- Snapshots of every car property the in-car app can read (diagnostics).
+CREATE TABLE IF NOT EXISTS car_snapshots (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 `;
 

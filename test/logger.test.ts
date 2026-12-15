@@ -241,6 +241,13 @@ test("server: ingest, login, summary, pending costs, tariffs", async () => {
   assert.equal((await req("/api/tariffs", { method: "POST", body: JSON.stringify({ validFrom: "2027-08-26", spec: "00:30-05:30=10;default=30" }) }, cookie)).status, 200);
   assert.equal((await (await req("/api/tariffs", {}, cookie)).json()).length, 1);
 
+  // car data snapshots
+  const snap = { t: Date.now(), items: [{ name: "EV_BATTERY_INSTANTANEOUS_CHARGE_RATE", id: 1, available: true, value: "-12.30 kW" }] };
+  assert.equal((await req("/api/cardata", { method: "POST", body: JSON.stringify(snap) })).status, 401);
+  assert.equal((await req("/api/cardata", { method: "POST", body: JSON.stringify(snap), headers: { Authorization: `Bearer ${token}` } })).status, 200);
+  const snaps = await (await req("/api/cardata", {}, cookie)).json();
+  assert.equal(snaps[0].items[0].value, "-12.30 kW");
+
   // static fallback when the dashboard isn't built
   assert.equal((await req("/")).status, 404);
   server.close();

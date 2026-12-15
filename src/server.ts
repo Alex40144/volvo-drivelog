@@ -181,10 +181,22 @@ export function startServer(db: Db, opts: ServerOptions): Server {
       return json(res, 200, { ok: true, points: r.n, lastPoint: r.last });
     }
 
+    const carAuthed = () =>
+      !!opts.ingestToken && safeEqual((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""), opts.ingestToken);
+
+    if (method === "POST" && path === "/api/cardata") {
+      if (!carAuthed()) throw new HttpError(401, "unauthorized");
+      const body = await readBody(req);
+      if (!Array.isArray(body.items)) throw new HttpError(400, "expected { items: [...] }");
+      const ts = new Date(Number.isFinite(body.t) ? body.t : Date.now()).toISOString();
+      db.prepare("INSERT INTO car_snapshots(ts, json) VALUES(?, ?)").run(ts, JSON.stringify(body.items));
+      db.prepare("DELETE FROM car_snapshots WHERE id NOT IN (SELECT id FROM car_snapshots ORDER BY id DESC LIMIT 500)").run();
+      log(`car data snapshot: ${body.items.filter((i: any) => i?.available).length} of ${body.items.length} readable`);
+      return json(res, 200, { ok: true });
+    }
+
     if (method === "POST" && path === "/api/points") {
-      if (!opts.ingestToken || !safeEqual((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""), opts.ingestToken)) {
-        throw new HttpError(401, "unauthorized");
-      }
+      if (!carAuthed()) throw new HttpError(401, "unauthorized");
       const result = storePoints(db, await readBody(req));
       log(`ingest: ${result.stored} new of ${result.accepted} points`);
       return json(res, 200, result);
@@ -208,6 +220,10 @@ export function startServer(db: Db, opts: ServerOptions): Server {
     const { from, to } = range(q);
 
     if (method === "GET" && path === "/api/summary") return json(res, 200, summary(db, from, to));
+    if (method === "GET" && path === "/api/cardata") {
+      const rows = db.prepare("SELECT ts, json FROM car_snapshots ORDER BY id DESC LIMIT ?").all(Math.min(Number(q.get("limit") ?? 1), 50)) as any[];
+      return json(res, 200, rows.map((r) => ({ ts: r.ts, items: JSON.parse(r.json) })));
+    }
     if (method === "GET" && path === "/api/monthly") return json(res, 200, monthly(db));
     if (method === "GET" && path === "/api/heat") return json(res, 200, heat(db, from, to));
 

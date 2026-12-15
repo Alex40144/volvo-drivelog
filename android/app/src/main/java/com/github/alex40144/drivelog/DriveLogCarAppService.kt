@@ -95,11 +95,19 @@ class StatusScreen(ctx: CarContext) : Screen(ctx) {
                     }.build(),
             )
         }
+        // A pane allows two actions: the permission button (if needed) plus Car data.
         pane.addAction(
-            Action.Builder().setTitle("Upload now").setOnClickListener {
-                io.execute { Uploader.uploadAll(carContext); main.post { invalidate() } }
+            Action.Builder().setTitle("Car data").setOnClickListener {
+                screenManager.push(CarDataScreen(carContext))
             }.build(),
         )
+        if (hasFine && hasBg) {
+            pane.addAction(
+                Action.Builder().setTitle("Upload now").setOnClickListener {
+                    io.execute { Uploader.uploadAll(carContext); main.post { invalidate() } }
+                }.build(),
+            )
+        }
         return PaneTemplate.Builder(pane.build()).setTitle("Drive Log").setHeaderAction(Action.APP_ICON).build()
     }
 }

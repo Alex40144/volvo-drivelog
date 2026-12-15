@@ -1,0 +1,111 @@
+package com.github.alex40144.drivelog
+
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import androidx.car.app.CarContext
+import androidx.car.app.Screen
+import androidx.car.app.constraints.ConstraintManager
+import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.Row
+import androidx.car.app.model.Template
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import java.util.concurrent.Executors
+
+/** Paged list of every vehicle property: live value, or "no data". Refreshes every 2 s. */
+class CarDataScreen(ctx: CarContext, private val page: Int = 0) : Screen(ctx) {
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var items: List<CarData.Item>? = null
+    private var uploaded = false
+
+    private val refresh = object : Runnable {
+        override fun run() {
+            io.execute {
+                val all = CarData.readAll(carContext)
+                items = all
+                if (!uploaded) {
+                    uploaded = true
+                    Uploader.uploadCarData(carContext, all) // one snapshot per screen visit
+                }
+                main.post { invalidate() }
+            }
+            main.postDelayed(this, 2_000)
+        }
+    }
+
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) { main.post(refresh) }
+            override fun onStop(owner: LifecycleOwner) { main.removeCallbacks(refresh) }
+            override fun onDestroy(owner: LifecycleOwner) { io.shutdown() }
+        })
+    }
+
+    private fun pageSize(): Int = try {
+        carContext.getCarService(ConstraintManager::class.java)
+            .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+            .coerceIn(6, 100) - 1 // keep one row for "next page"
+    } catch (e: Exception) {
+        20
+    }
+
+    override fun onGetTemplate(): Template {
+        val all = items
+        val builder = ListTemplate.Builder().setHeaderAction(Action.BACK)
+        if (all == null) return builder.setTitle("Car data").setLoading(true).build()
+
+        val size = pageSize()
+        val pages = (all.size + size - 1) / size
+        val slice = all.drop(page * size).take(size)
+        val available = all.count { it.available }
+        val list = ItemList.Builder()
+        for (it in slice) {
+            list.addItem(Row.Builder().setTitle(it.name.lowercase().replace('_', ' ')).addText(it.value).build())
+        }
+        if (page + 1 < pages) {
+            list.addItem(
+                Row.Builder().setTitle("Next page (${page + 2} of $pages)")
+                    .setOnClickListener { screenManager.push(CarDataScreen(carContext, page + 1)) }
+                    .setBrowsable(true)
+                    .build(),
+            )
+        }
+
+        val strip = ActionStrip.Builder()
+        if (missingPermissions().isNotEmpty()) {
+            strip.addAction(
+                Action.Builder().setTitle("Allow car data").setOnClickListener {
+                    carContext.requestPermissions(missingPermissions()) { _, _ -> invalidate() }
+                }.build(),
+            )
+        }
+        strip.addAction(
+            Action.Builder().setTitle("Send to server").setOnClickListener {
+                io.execute { Uploader.uploadCarData(carContext, CarData.readAll(carContext)) }
+            }.build(),
+        )
+
+        return builder
+            .setTitle("Car data: $available of ${all.size} readable")
+            .setSingleList(list.build())
+            .setActionStrip(strip.build())
+            .build()
+    }
+
+    private fun missingPermissions(): List<String> =
+        RUNTIME_CAR_PERMISSIONS.filter { ContextCompat.checkSelfPermission(carContext, it) != PackageManager.PERMISSION_GRANTED }
+
+    companion object {
+        /** Car permissions with "dangerous" protection: the user grants them at runtime. */
+        val RUNTIME_CAR_PERMISSIONS = listOf(
+            "android.car.permission.CAR_ENERGY",
+            "android.car.permission.CAR_SPEED",
+        )
+    }
+}
