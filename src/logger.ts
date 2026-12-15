@@ -1,7 +1,8 @@
 // The logger's state machine. Each tick() polls the car, updates the database,
 // and returns how many seconds to wait before the next tick.
 //
-//  Driving  (engine running, or the car moved): position every DRIVE_INTERVAL.
+//  Driving  (engine running, or the car moved): engine checked every DRIVE_INTERVAL;
+//             the parked position is stored when the trip ends (routes come from the in-car app).
 //  Parked   : engine + energy every IDLE_INTERVAL, location every few minutes
 //             (to catch EV-mode drives the engine flag might miss), fuel now and then.
 //  Charging : a session runs from the first CHARGING while plugged in until unplugged.
@@ -87,9 +88,9 @@ export class Logger {
     const engine = await this.src.engine();
 
     if (this.s.tripId !== undefined) {
-      // Driving: keep sampling position until the car has been still for stopGraceSec.
-      const moved = await this.samplePosition();
-      if (engine.running || moved) {
+      // Driving. Volvo's location only updates when the car parks, so there's no point
+      // polling it here: routes come from the in-car app. Just wait for the engine to stop.
+      if (engine.running) {
         this.s.stillSince = undefined;
       } else {
         this.s.stillSince ??= this.now().toISOString();
@@ -100,7 +101,6 @@ export class Logger {
 
     if (engine.running) {
       await this.startTrip();
-      await this.samplePosition();
       return this.cfg.driveIntervalSec;
     }
 
@@ -146,6 +146,7 @@ export class Logger {
 
   private async endTrip() {
     const id = this.s.tripId!;
+    await this.samplePosition(); // where it parked
     const [odo, energy] = [await this.src.odometer(), await this.src.energy().catch(() => undefined)];
     const fuel = await this.checkFuel();
     const lastPosTs = (this.db.prepare("SELECT max(ts) t FROM positions WHERE trip_id = ?").get(id) as any)?.t;

@@ -1,6 +1,7 @@
 // Long-running logger. Run with `npm run logger` (or as the OpenRC service in deploy/).
 
 import { openDb } from "../src/db.ts";
+import { startIngestServer } from "../src/ingest.ts";
 import { Logger, type LoggerConfig } from "../src/logger.ts";
 import { VolvoSource } from "../src/source.ts";
 import { parseTariff } from "../src/tariff.ts";
@@ -36,6 +37,13 @@ if (!vin) throw new Error("No vehicles found on this Volvo ID.");
 const db = openDb(process.env.DB_PATH || "data/drivelog.db");
 const logger = new Logger(db, new VolvoSource(client, vin), loggerCfg);
 
+// Upload endpoint for the in-car app. Disabled unless INGEST_TOKEN is set.
+const ingestToken = process.env.INGEST_TOKEN;
+const server = ingestToken && ingestToken.length >= 24
+  ? startIngestServer(db, { port: num("INGEST_PORT", 8787), host: process.env.INGEST_HOST || "0.0.0.0", token: ingestToken })
+  : undefined;
+if (ingestToken && !server) console.warn("INGEST_TOKEN must be at least 24 characters; upload endpoint disabled.");
+
 let stopping = false;
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
@@ -59,4 +67,5 @@ while (!stopping) {
   }
   for (let i = 0; i < waitSec && !stopping; i++) await new Promise((r) => setTimeout(r, 1000));
 }
+server?.close();
 db.close();
