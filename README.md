@@ -35,3 +35,27 @@ Requires Node 22.6 or newer, with no npm dependencies. On Alpine, run `apk add n
 - Does `energyState` report charging power or charged energy, or only battery %?
 - Does `fuel` report litres precisely enough to detect a refuel?
 - Does `engineStatus` reliably say when the car is running, so the logger knows when to sample?
+
+## Step 2: the logger
+
+`npm run logger` polls the car and writes to `data/drivelog.db` (SQLite, built into Node; no npm installs).
+
+- **Trips:** when the engine runs, or the car moves even though the engine reports stopped (EV mode), the logger records a position every 30 s. The trip ends once the car has been still for 3 minutes. Fixes within 20 m of the previous one are skipped, so stops don't dominate the heatmap.
+- **Charging:** a session opens on the first `CHARGING` while plugged in and closes when the cable is unplugged (or the car drives off). Pauses inside a session are ignored. Each rise in battery % becomes kWh (`% × USABLE_KWH ÷ (1 − CHARGE_LOSS)`) and is assigned to the tariff band it happened in. Sessions within `HOME_RADIUS_M` of `HOME_LAT`/`HOME_LON` are costed automatically; the rest are marked as needing a cost.
+- **Refuels:** the fuel level rising by 3 L or more between readings. Each one is recorded with the litres added and marked as needing a cost.
+- **API budget:** parked, it makes about 3,300 calls a day; driving adds about 4 per minute, against a 10,000/day limit.
+
+`npm run report` prints the latest trips, charges and refuels. `npm test` runs a simulated night of charging, a drive with a refuel, an EV-mode drive and an away charge.
+
+### Run it as a service on Alpine
+
+1. Fill in the logger section of `.env`: home coordinates, your tariff rates, `USABLE_KWH`.
+2. Stop any `probe --watch` still running (`pkill -f probe.ts`), because both together would exceed the API limit.
+3. Install and start the service:
+   ```
+   cp deploy/volvo-drivelog.openrc /etc/init.d/volvo-drivelog
+   chmod +x /etc/init.d/volvo-drivelog
+   rc-update add volvo-drivelog default
+   rc-service volvo-drivelog start
+   tail -f /var/log/volvo-drivelog.log
+   ```

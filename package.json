@@ -4,9 +4,14 @@
   "private": true,
   "type": "module",
   "description": "Self-hosted trip heatmap and fuel/electricity cost tracker for a Volvo, using the Volvo Cars APIs.",
-  "engines": { "node": ">=22.6" },
+  "engines": {
+    "node": ">=22.6"
+  },
   "scripts": {
     "auth": "node --experimental-strip-types --no-warnings scripts/auth.ts",
-    "probe": "node --experimental-strip-types --no-warnings scripts/probe.ts"
+    "probe": "node --experimental-strip-types --no-warnings scripts/probe.ts",
+    "logger": "node --experimental-strip-types --no-warnings scripts/logger.ts",
+    "report": "node --experimental-strip-types --no-warnings scripts/report.ts",
+    "test": "node --experimental-strip-types --no-warnings --test test/logger.test.ts"
   }
 }

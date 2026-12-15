@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+# Install: cp deploy/volvo-drivelog.openrc /etc/init.d/volvo-drivelog
+#          chmod +x /etc/init.d/volvo-drivelog
+#          rc-update add volvo-drivelog default && rc-service volvo-drivelog start
+
+name="volvo-drivelog"
+description="Volvo trip, charge and refuel logger"
+directory="/opt/volvo-drivelog"
+command="/usr/bin/node"
+command_args="--experimental-strip-types --no-warnings scripts/logger.ts"
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/${RC_SVCNAME}.log"
+error_log="/var/log/${RC_SVCNAME}.log"
+retry="SIGTERM/30/SIGKILL/5"
+
+depend() {
+	need net
+	after firewall
+}
