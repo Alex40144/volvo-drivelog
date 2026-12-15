@@ -18,7 +18,9 @@ import androidx.lifecycle.LifecycleOwner
 import java.util.concurrent.Executors
 
 /** Paged list of every vehicle property: live value, or "no data". Refreshes every 2 s. */
-class CarDataScreen(ctx: CarContext, private val page: Int = 0) : Screen(ctx) {
+class CarDataScreen(ctx: CarContext) : Screen(ctx) {
+    // Paging happens in place: pushing a screen per page would hit the host's screen-stack limit.
+    private var page = 0
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var items: List<CarData.Item>? = null
@@ -50,7 +52,7 @@ class CarDataScreen(ctx: CarContext, private val page: Int = 0) : Screen(ctx) {
     private fun pageSize(): Int = try {
         carContext.getCarService(ConstraintManager::class.java)
             .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
-            .coerceIn(6, 100) - 1 // keep one row for "next page"
+            .coerceIn(6, 100)
     } catch (e: Exception) {
         20
     }
@@ -60,20 +62,25 @@ class CarDataScreen(ctx: CarContext, private val page: Int = 0) : Screen(ctx) {
         val builder = ListTemplate.Builder().setHeaderAction(Action.BACK)
         if (all == null) return builder.setTitle("Car data").setLoading(true).build()
 
-        val size = pageSize()
-        val pages = (all.size + size - 1) / size
+        val size = pageSize() - 1 // room for the previous/next rows
+        val pages = maxOf(1, (all.size + size - 1) / size)
+        if (page >= pages) page = pages - 1
         val slice = all.drop(page * size).take(size)
         val available = all.count { it.available }
         val list = ItemList.Builder()
+        if (page > 0) {
+            list.addItem(
+                Row.Builder().setTitle("◀ Previous page (${page} of $pages)")
+                    .setOnClickListener { page--; invalidate() }.build(),
+            )
+        }
         for (it in slice) {
             list.addItem(Row.Builder().setTitle(it.name.lowercase().replace('_', ' ')).addText(it.value).build())
         }
         if (page + 1 < pages) {
             list.addItem(
-                Row.Builder().setTitle("Next page (${page + 2} of $pages)")
-                    .setOnClickListener { screenManager.push(CarDataScreen(carContext, page + 1)) }
-                    .setBrowsable(true)
-                    .build(),
+                Row.Builder().setTitle("Next page ▶ (${page + 2} of $pages)")
+                    .setOnClickListener { page++; invalidate() }.build(),
             )
         }
 
