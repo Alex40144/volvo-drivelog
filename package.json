@@ -12,6 +12,7 @@
     "probe": "node --experimental-strip-types --no-warnings scripts/probe.ts",
     "logger": "node --experimental-strip-types --no-warnings scripts/logger.ts",
     "report": "node --experimental-strip-types --no-warnings scripts/report.ts",
-    "test": "node --experimental-strip-types --no-warnings --test test/logger.test.ts"
+    "test": "node --experimental-strip-types --no-warnings --test test/logger.test.ts",
+    "build:web": "cd web && npm ci && npm run build"
   }
 }

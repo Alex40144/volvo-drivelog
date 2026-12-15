@@ -1,7 +1,7 @@
 // Long-running logger. Run with `npm run logger` (or as the OpenRC service in deploy/).
 
 import { openDb } from "../src/db.ts";
-import { startIngestServer } from "../src/ingest.ts";
+import { startServer } from "../src/server.ts";
 import { Logger, type LoggerConfig } from "../src/logger.ts";
 import { VolvoSource } from "../src/source.ts";
 import { parseTariff } from "../src/tariff.ts";
@@ -37,12 +37,19 @@ if (!vin) throw new Error("No vehicles found on this Volvo ID.");
 const db = openDb(process.env.DB_PATH || "data/drivelog.db");
 const logger = new Logger(db, new VolvoSource(client, vin), loggerCfg);
 
-// Upload endpoint for the in-car app. Disabled unless INGEST_TOKEN is set.
-const ingestToken = process.env.INGEST_TOKEN;
-const server = ingestToken && ingestToken.length >= 24
-  ? startIngestServer(db, { port: num("INGEST_PORT", 8787), host: process.env.INGEST_HOST || "0.0.0.0", token: ingestToken })
-  : undefined;
-if (ingestToken && !server) console.warn("INGEST_TOKEN must be at least 24 characters; upload endpoint disabled.");
+// HTTP server: in-car app uploads, dashboard API and the built dashboard.
+const ingestToken = process.env.INGEST_TOKEN && process.env.INGEST_TOKEN.length >= 24 ? process.env.INGEST_TOKEN : undefined;
+if (process.env.INGEST_TOKEN && !ingestToken) console.warn("INGEST_TOKEN must be at least 24 characters; uploads disabled.");
+if (!process.env.DASHBOARD_PASSWORD) console.warn("DASHBOARD_PASSWORD not set: the dashboard can't be logged into.");
+const server = startServer(db, {
+  port: num("INGEST_PORT", 8787),
+  host: process.env.INGEST_HOST || "0.0.0.0",
+  ingestToken,
+  dashboardPassword: process.env.DASHBOARD_PASSWORD || undefined,
+  staticDir: process.env.WEB_DIR || "web/dist",
+  secureCookies: process.env.INSECURE_COOKIES !== "1",
+});
+
 
 let stopping = false;
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
@@ -67,5 +74,5 @@ while (!stopping) {
   }
   for (let i = 0; i < waitSec && !stopping; i++) await new Promise((r) => setTimeout(r, 1000));
 }
-server?.close();
+server.close();
 db.close();

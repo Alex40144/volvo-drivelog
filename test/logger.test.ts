@@ -185,29 +185,77 @@ test("away charge is flagged as needing a cost", async () => {
   assert.ok(c.kwh_wall > 0);
 });
 
-test("ingest endpoint stores points, dedupes, and rejects bad tokens", async () => {
-  const { startIngestServer } = await import("../src/ingest.ts");
+test("server: ingest, login, summary, pending costs, tariffs", async () => {
+  const { startServer } = await import("../src/server.ts");
   const db = openDb(":memory:");
   const token = "x".repeat(32);
-  const server = startIngestServer(db, { port: 0, host: "127.0.0.1", token, log: () => {} });
+  const server = startServer(db, { port: 0, host: "127.0.0.1", ingestToken: token, dashboardPassword: "pw", secureCookies: false, log: () => {} });
   await new Promise((r) => server.once("listening", r));
-  const port = (server.address() as any).port;
-  const post = (body: unknown, tok = token) =>
-    fetch(`http://127.0.0.1:${port}/api/points`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+  const base = `http://127.0.0.1:${(server.address() as any).port}`;
+  const req = (path: string, init: RequestInit = {}, cookie = "") =>
+    fetch(base + path, { ...init, headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}), ...(init.headers ?? {}) } });
+
+  // ingest
   const pts = [
     { t: Date.parse("2026-12-15T06:52:00Z"), lat: 51.7, lon: -2.3, speed: 10 },
     { t: Date.parse("2026-12-15T06:52:05Z"), lat: 51.701, lon: -2.3 },
-    { t: 1, lat: 999, lon: 0 }, // invalid, skipped
+    { t: 1, lat: 999, lon: 0 },
   ];
-  assert.equal((await post({ points: pts }, "wrong")).status, 401);
-  assert.deepEqual(await (await post({ device: "v60", points: pts })).json(), { accepted: 2, stored: 2 });
-  assert.deepEqual(await (await post({ device: "v60", points: pts })).json(), { accepted: 2, stored: 0 });
-  assert.equal((await post("nope")).status, 400);
-  const health = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
-  assert.equal(health.points, 2);
+  const ingest = (tok: string) => req("/api/points", { method: "POST", body: JSON.stringify({ points: pts }), headers: { Authorization: `Bearer ${tok}` } });
+  assert.equal((await ingest("wrong")).status, 401);
+  assert.deepEqual(await (await ingest(token)).json(), { accepted: 2, stored: 2 });
+  assert.deepEqual(await (await ingest(token)).json(), { accepted: 2, stored: 0 });
+  assert.equal((await (await req("/api/health")).json()).points, 2);
+
+  // auth
+  assert.equal((await req("/api/summary")).status, 401);
+  assert.equal((await req("/api/login", { method: "POST", body: JSON.stringify({ password: "nope" }) })).status, 401);
+  const login = await req("/api/login", { method: "POST", body: JSON.stringify({ password: "pw" }) });
+  const cookie = login.headers.get("set-cookie")!.split(";")[0];
+  assert.equal((await (await req("/api/me", {}, cookie)).json()).authed, true);
+  assert.equal((await req("/api/summary", {}, cookie + "x")).status, 401);
+
+  // data
+  db.prepare("INSERT INTO trips(start_ts, end_ts, start_odo_km, end_odo_km) VALUES('2026-12-15T06:51:00Z','2026-12-15T07:10:00Z',122750,122763)").run();
+  db.prepare("INSERT INTO charges(start_ts, end_ts, is_home, kwh_wall, needs_cost) VALUES('2026-12-15T09:00:00Z','2026-12-15T10:00:00Z',0,5,1)").run();
+  db.prepare("INSERT INTO refuels(ts, litres) VALUES('2026-12-15T11:00:00Z', 38.6)").run();
+  const pending = await (await req("/api/pending", {}, cookie)).json();
+  assert.equal(pending.charges.length, 1);
+  assert.equal(pending.refuels.length, 1);
+  assert.equal((await req(`/api/charges/${pending.charges[0].id}/cost`, { method: "POST", body: JSON.stringify({ costGbp: 3.5 }) }, cookie)).status, 200);
+  assert.equal((await req(`/api/refuels/${pending.refuels[0].id}/cost`, { method: "POST", body: JSON.stringify({ costGbp: "55.20", litres: 38.9 }) }, cookie)).status, 200);
+  assert.equal((await req(`/api/refuels/1/cost`, { method: "POST", body: JSON.stringify({ costGbp: "abc" }) }, cookie)).status, 400);
+  const sum = await (await req("/api/summary?from=2026-12-01&to=2027-01-01", {}, cookie)).json();
+  assert.equal(sum.km, 13);
+  assert.equal(sum.electricity.costP, 350);
+  assert.equal(sum.fuel.costP, 5520);
+  assert.equal(sum.fuel.litres, 38.9);
+  assert.equal(sum.totalCostP, 5870);
+  const heatmap = await (await req("/api/heat", {}, cookie)).json();
+  assert.equal(heatmap.route.length, 2);
+  const monthlyRows = await (await req("/api/monthly", {}, cookie)).json();
+  assert.equal(monthlyRows[0].month, "2026-12");
+
+  // tariffs
+  assert.equal((await req("/api/tariffs", { method: "POST", body: JSON.stringify({ validFrom: "2027-08-26", spec: "bad" }) }, cookie)).status, 400);
+  assert.equal((await req("/api/tariffs", { method: "POST", body: JSON.stringify({ validFrom: "2027-08-26", spec: "00:30-05:30=10;default=30" }) }, cookie)).status, 200);
+  assert.equal((await (await req("/api/tariffs", {}, cookie)).json()).length, 1);
+
+  // static fallback when the dashboard isn't built
+  assert.equal((await req("/")).status, 404);
   server.close();
+});
+
+test("dated tariff in the database overrides .env from its start date", async () => {
+  const { car, db, run } = setup();
+  db.prepare("INSERT INTO tariffs(valid_from, spec) VALUES('2026-12-15', '00:30-05:30=5;default=40')").run();
+  car.status = "CHARGING";
+  await run(3600, (el) => {
+    if (el % 300 === 0) car.soc += 1;
+  });
+  car.connected = false;
+  await run(120);
+  const rates = (db.prepare("SELECT band, rate_p FROM charge_bands ORDER BY band").all() as any[]).map((b) => `${b.band}@${b.rate_p}`);
+  // 00:00-01:00 local spans both bands; both rates must come from the DB tariff, not .env (8.5/27).
+  assert.deepEqual(rates, ["00:30-05:30@5", "default@40"]);
 });

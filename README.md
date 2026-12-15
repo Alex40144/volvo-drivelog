@@ -59,3 +59,16 @@ Requires Node 22.6 or newer, with no npm dependencies. On Alpine, run `apk add n
    rc-service volvo-drivelog start
    tail -f /var/log/volvo-drivelog.log
    ```
+
+## Step 3: dashboard
+
+A React PWA in `web/`, served by the logger at your public URL (same port as `/api/points`).
+
+- **Costs:** total spend, cost per mile, electricity (home vs away) and petrol for a chosen period, plus a month-by-month table.
+- **Map:** heatmap of routes from the in-car app, with parking spots from the Volvo API.
+- **Needs cost:** away charges and refuels waiting for what you paid, with kWh/litres prefilled. A refuel can be dismissed if it was sensor noise.
+- **Settings:** dated electricity tariffs (e.g. a new rate from 26 Aug 2027). The latest tariff on or before a charge's date is used; `.env`'s `TARIFF` is the fallback.
+
+Login is a single password (`DASHBOARD_PASSWORD` in `.env`), kept as a 1-year HttpOnly cookie. Install it on your phone with "Add to Home screen".
+
+Build it on the server with `npm run build:web` (needs internet for npm), then `rc-service volvo-drivelog restart`.

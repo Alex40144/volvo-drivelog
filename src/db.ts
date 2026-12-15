@@ -53,6 +53,24 @@ CREATE TABLE IF NOT EXISTS refuels (
   needs_cost INTEGER NOT NULL DEFAULT 1
 );
 
+-- Dated electricity tariffs; the latest valid_from <= a moment applies to it.
+CREATE TABLE IF NOT EXISTS tariffs (
+  id INTEGER PRIMARY KEY,
+  valid_from TEXT NOT NULL,      -- YYYY-MM-DD, local date
+  spec TEXT NOT NULL,            -- e.g. "00:30-05:30=9.05;default=31.19" (pence/kWh)
+  standing_p REAL,               -- daily standing charge, informational
+  name TEXT
+);
+
+-- GPS from the in-car app.
+CREATE TABLE IF NOT EXISTS gps_points (
+  ts TEXT PRIMARY KEY,
+  lat REAL NOT NULL, lon REAL NOT NULL,
+  accuracy_m REAL, speed_ms REAL, bearing REAL, alt_m REAL,
+  device TEXT,
+  received_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 `;
 

@@ -12,7 +12,7 @@
 
 import { type Db, kvGet, kvSet } from "./db.ts";
 import type { CarSource, EnergyReading, LocationReading } from "./source.ts";
-import { type Tariff, bandAt } from "./tariff.ts";
+import { type Tariff, bandAt, parseTariff } from "./tariff.ts";
 
 export type LoggerConfig = {
   driveIntervalSec: number; // 30
@@ -231,13 +231,31 @@ export class Logger {
     this.log(`charge ${this.s.chargeId} started (${isHome === 1 ? "home" : isHome === 0 ? "away" : "location unknown"}) at ${startSoc}%`);
   }
 
+  /** Tariff for a moment: the latest dated tariff in the DB, else the one from .env. */
+  private tariffAt(at: Date): Tariff | undefined {
+    const tz = this.cfg.tariff?.timeZone ?? "Europe/London";
+    const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(at); // YYYY-MM-DD
+    const row = this.db
+      .prepare("SELECT spec FROM tariffs WHERE valid_from <= ? ORDER BY valid_from DESC, id DESC LIMIT 1")
+      .get(localDate) as { spec: string } | undefined;
+    if (row) {
+      try {
+        return parseTariff(row.spec, tz);
+      } catch (e) {
+        this.log(`bad tariff in database (${row.spec}): ${e}`);
+      }
+    }
+    return this.cfg.tariff;
+  }
+
   private addEnergy(deltaPct: number, at: Date) {
     const kwhBattery = (deltaPct / 100) * this.cfg.usableKwh;
     const kwhWall = kwhBattery / (1 - this.cfg.chargeLoss);
     const id = this.s.chargeId!;
     this.db.prepare("UPDATE charges SET kwh_battery = kwh_battery + ?, kwh_wall = kwh_wall + ? WHERE id = ?").run(kwhBattery, kwhWall, id);
-    if (this.cfg.tariff) {
-      const { band, rate } = bandAt(this.cfg.tariff, at);
+    const tariff = this.tariffAt(at);
+    if (tariff) {
+      const { band, rate } = bandAt(tariff, at);
       this.db
         .prepare(
           `INSERT INTO charge_bands(charge_id, band, rate_p, kwh_wall) VALUES(?, ?, ?, ?)
@@ -250,7 +268,8 @@ export class Logger {
   private closeCharge() {
     const id = this.s.chargeId!;
     const c = this.db.prepare("SELECT is_home, kwh_wall FROM charges WHERE id = ?").get(id) as any;
-    if (c.is_home === 1 && this.cfg.tariff) {
+    const hasBands = (this.db.prepare("SELECT count(*) n FROM charge_bands WHERE charge_id = ?").get(id) as any).n > 0;
+    if (c.is_home === 1 && (hasBands || c.kwh_wall === 0)) {
       const cost = (this.db.prepare("SELECT coalesce(sum(kwh_wall * rate_p), 0) c FROM charge_bands WHERE charge_id = ?").get(id) as any).c;
       this.db.prepare("UPDATE charges SET end_ts = ?, cost_p = ?, cost_source = 'tariff', needs_cost = 0 WHERE id = ?").run(this.now().toISOString(), cost, id);
       this.log(`charge ${id} ended at home: ${c.kwh_wall.toFixed(2)} kWh, ${(cost / 100).toFixed(2)} GBP`);

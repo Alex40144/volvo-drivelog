@@ -1,0 +1,325 @@
+// HTTP server: the in-car app's upload endpoint, the dashboard's JSON API, and
+// the built dashboard (web/dist) as static files.
+//
+// Auth:
+//   POST /api/points           Bearer INGEST_TOKEN (the in-car app)
+//   everything else under /api  session cookie from POST /api/login {password}
+//   static files                public (they contain no data)
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { extname, join, normalize, resolve } from "node:path";
+import type { Db } from "./db.ts";
+import { storePoints } from "./ingest.ts";
+import { parseTariff } from "./tariff.ts";
+
+export type ServerOptions = {
+  port: number;
+  host: string;
+  ingestToken?: string;
+  dashboardPassword?: string;
+  staticDir?: string;
+  secureCookies?: boolean;
+  log?: (m: string) => void;
+};
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, msg: string) {
+    super(msg);
+    this.status = status;
+  }
+}
+
+const MAX_BODY = 5 * 1024 * 1024;
+const SESSION_DAYS = 365;
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+function safeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+async function readBody(req: IncomingMessage): Promise<any> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > MAX_BODY) throw new HttpError(413, "body too large");
+    chunks.push(c as Buffer);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw new HttpError(400, "invalid JSON");
+  }
+}
+
+function json(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers });
+  res.end(JSON.stringify(body));
+}
+
+/** ISO range from ?from=&to= (dates or datetimes). Defaults to everything. */
+function range(q: URLSearchParams): { from: string; to: string } {
+  const from = q.get("from") ? new Date(q.get("from")!).toISOString() : "0000";
+  const to = q.get("to") ? new Date(q.get("to")!).toISOString() : "9999";
+  return { from, to };
+}
+
+const toPence = (gbp: unknown) => {
+  const n = Number(gbp);
+  if (!Number.isFinite(n) || n < 0 || n > 10000) throw new HttpError(400, "cost must be a number of pounds");
+  return Math.round(n * 100);
+};
+
+// ---- queries ---------------------------------------------------------------
+
+export function summary(db: Db, from: string, to: string) {
+  const trips = db
+    .prepare(
+      `SELECT count(*) n, coalesce(sum(end_odo_km - start_odo_km), 0) km
+       FROM trips WHERE start_ts >= ? AND start_ts < ? AND end_odo_km IS NOT NULL AND start_odo_km IS NOT NULL`,
+    )
+    .get(from, to) as any;
+  const elec = db
+    .prepare(
+      `SELECT coalesce(sum(kwh_wall), 0) kwh, coalesce(sum(cost_p), 0) cost_p,
+              coalesce(sum(CASE WHEN is_home = 1 THEN kwh_wall END), 0) home_kwh,
+              coalesce(sum(CASE WHEN is_home = 1 THEN cost_p END), 0) home_cost_p,
+              sum(needs_cost) pending, count(*) n
+       FROM charges WHERE start_ts >= ? AND start_ts < ?`,
+    )
+    .get(from, to) as any;
+  const fuel = db
+    .prepare(
+      `SELECT coalesce(sum(litres), 0) litres, coalesce(sum(cost_p), 0) cost_p, sum(needs_cost) pending, count(*) n
+       FROM refuels WHERE ts >= ? AND ts < ?`,
+    )
+    .get(from, to) as any;
+  const miles = trips.km / 1.609344;
+  const total = elec.cost_p + fuel.cost_p;
+  return {
+    trips: trips.n,
+    km: trips.km,
+    miles,
+    electricity: { kwh: elec.kwh, costP: elec.cost_p, homeKwh: elec.home_kwh, homeCostP: elec.home_cost_p, sessions: elec.n, pending: elec.pending ?? 0 },
+    fuel: { litres: fuel.litres, costP: fuel.cost_p, refuels: fuel.n, pending: fuel.pending ?? 0 },
+    totalCostP: total,
+    costPerMileP: miles > 0 ? total / miles : null,
+  };
+}
+
+export function monthly(db: Db) {
+  return db
+    .prepare(
+      `WITH months AS (
+         SELECT substr(start_ts, 1, 7) m FROM trips UNION SELECT substr(start_ts, 1, 7) FROM charges
+         UNION SELECT substr(ts, 1, 7) FROM refuels)
+       SELECT m AS month,
+         (SELECT coalesce(sum(end_odo_km - start_odo_km), 0) FROM trips WHERE substr(start_ts,1,7) = m AND end_odo_km IS NOT NULL) km,
+         (SELECT coalesce(sum(kwh_wall), 0) FROM charges WHERE substr(start_ts,1,7) = m) kwh,
+         (SELECT coalesce(sum(cost_p), 0) FROM charges WHERE substr(start_ts,1,7) = m) elecCostP,
+         (SELECT coalesce(sum(litres), 0) FROM refuels WHERE substr(ts,1,7) = m) litres,
+         (SELECT coalesce(sum(cost_p), 0) FROM refuels WHERE substr(ts,1,7) = m) fuelCostP,
+         (SELECT count(*) FROM charges WHERE substr(start_ts,1,7) = m AND needs_cost = 1)
+           + (SELECT count(*) FROM refuels WHERE substr(ts,1,7) = m AND needs_cost = 1) pending
+       FROM months WHERE m IS NOT NULL ORDER BY m DESC`,
+    )
+    .all();
+}
+
+export function heat(db: Db, from: string, to: string) {
+  const route = db
+    .prepare("SELECT round(lat, 5) lat, round(lon, 5) lon FROM gps_points WHERE ts >= ? AND ts < ? ORDER BY ts LIMIT 300000")
+    .all(from, to) as any[];
+  const parked = db
+    .prepare("SELECT round(lat, 5) lat, round(lon, 5) lon FROM positions WHERE ts >= ? AND ts < ?")
+    .all(from, to) as any[];
+  return { route: route.map((p) => [p.lat, p.lon]), parked: parked.map((p) => [p.lat, p.lon]) };
+}
+
+// ---- server ----------------------------------------------------------------
+
+export function startServer(db: Db, opts: ServerOptions): Server {
+  const log = opts.log ?? ((m) => console.log(`${new Date().toISOString()} ${m}`));
+  const staticRoot = opts.staticDir && existsSync(opts.staticDir) ? resolve(opts.staticDir) : undefined;
+  const sessionKey = opts.dashboardPassword
+    ? createHmac("sha256", "drivelog-session").update(opts.dashboardPassword).digest()
+    : undefined;
+
+  const sign = (exp: number) => createHmac("sha256", sessionKey!).update(String(exp)).digest("base64url");
+  const makeCookie = () => {
+    const exp = Date.now() + SESSION_DAYS * 864e5;
+    const secure = opts.secureCookies === false ? "" : "; Secure";
+    return `dl_session=${exp}.${sign(exp)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`;
+  };
+  const authed = (req: IncomingMessage) => {
+    if (!sessionKey) return false;
+    const m = (req.headers.cookie ?? "").match(/(?:^|;\s*)dl_session=(\d+)\.([\w-]+)/);
+    return !!m && Number(m[1]) > Date.now() && safeEqual(m[2], sign(Number(m[1])));
+  };
+
+  async function api(req: IncomingMessage, res: ServerResponse, path: string, q: URLSearchParams) {
+    const method = req.method ?? "GET";
+
+    if (method === "GET" && path === "/api/health") {
+      const r = db.prepare("SELECT count(*) n, max(ts) last FROM gps_points").get() as any;
+      return json(res, 200, { ok: true, points: r.n, lastPoint: r.last });
+    }
+
+    if (method === "POST" && path === "/api/points") {
+      if (!opts.ingestToken || !safeEqual((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""), opts.ingestToken)) {
+        throw new HttpError(401, "unauthorized");
+      }
+      const result = storePoints(db, await readBody(req));
+      log(`ingest: ${result.stored} new of ${result.accepted} points`);
+      return json(res, 200, result);
+    }
+
+    if (method === "POST" && path === "/api/login") {
+      const { password } = await readBody(req);
+      if (!opts.dashboardPassword) throw new HttpError(503, "DASHBOARD_PASSWORD is not set on the server");
+      if (typeof password !== "string" || !safeEqual(password, opts.dashboardPassword)) {
+        await new Promise((r) => setTimeout(r, 1000)); // slow down guessing
+        throw new HttpError(401, "wrong password");
+      }
+      return json(res, 200, { ok: true }, { "Set-Cookie": makeCookie() });
+    }
+    if (method === "POST" && path === "/api/logout") {
+      return json(res, 200, { ok: true }, { "Set-Cookie": "dl_session=; Path=/; Max-Age=0" });
+    }
+    if (method === "GET" && path === "/api/me") return json(res, 200, { authed: authed(req) });
+
+    if (!authed(req)) throw new HttpError(401, "log in first");
+    const { from, to } = range(q);
+
+    if (method === "GET" && path === "/api/summary") return json(res, 200, summary(db, from, to));
+    if (method === "GET" && path === "/api/monthly") return json(res, 200, monthly(db));
+    if (method === "GET" && path === "/api/heat") return json(res, 200, heat(db, from, to));
+
+    if (method === "GET" && path === "/api/trips") {
+      return json(
+        res,
+        200,
+        db
+          .prepare(
+            `SELECT t.*, (SELECT count(*) FROM gps_points g WHERE g.ts >= t.start_ts AND g.ts <= coalesce(t.end_ts, '9999')) points
+             FROM trips t WHERE start_ts >= ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 200`,
+          )
+          .all(from, to),
+      );
+    }
+    if (method === "GET" && path === "/api/charges") {
+      const rows = db.prepare("SELECT * FROM charges WHERE start_ts >= ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 200").all(from, to) as any[];
+      const bands = db.prepare("SELECT band, rate_p, kwh_wall FROM charge_bands WHERE charge_id = ?");
+      return json(res, 200, rows.map((c) => ({ ...c, bands: bands.all(c.id) })));
+    }
+    if (method === "GET" && path === "/api/refuels") {
+      return json(res, 200, db.prepare("SELECT * FROM refuels WHERE ts >= ? AND ts < ? ORDER BY ts DESC LIMIT 200").all(from, to));
+    }
+    if (method === "GET" && path === "/api/pending") {
+      return json(res, 200, {
+        charges: db.prepare("SELECT * FROM charges WHERE needs_cost = 1 AND end_ts IS NOT NULL ORDER BY start_ts DESC").all(),
+        refuels: db.prepare("SELECT * FROM refuels WHERE needs_cost = 1 ORDER BY ts DESC").all(),
+      });
+    }
+
+    let m = path.match(/^\/api\/charges\/(\d+)\/cost$/);
+    if (method === "POST" && m) {
+      const body = await readBody(req);
+      const r = db.prepare("UPDATE charges SET cost_p = ?, cost_source = 'manual', needs_cost = 0 WHERE id = ?").run(toPence(body.costGbp), Number(m[1]));
+      if (!r.changes) throw new HttpError(404, "no such charge");
+      return json(res, 200, { ok: true });
+    }
+    m = path.match(/^\/api\/refuels\/(\d+)\/cost$/);
+    if (method === "POST" && m) {
+      const body = await readBody(req);
+      const litres = body.litres === undefined || body.litres === null || body.litres === "" ? null : Number(body.litres);
+      if (litres !== null && !(litres > 0 && litres < 200)) throw new HttpError(400, "litres must be between 0 and 200");
+      const r = db
+        .prepare("UPDATE refuels SET cost_p = ?, litres = coalesce(?, litres), needs_cost = 0 WHERE id = ?")
+        .run(toPence(body.costGbp), litres, Number(m[1]));
+      if (!r.changes) throw new HttpError(404, "no such refuel");
+      return json(res, 200, { ok: true });
+    }
+    m = path.match(/^\/api\/refuels\/(\d+)$/);
+    if (method === "DELETE" && m) {
+      db.prepare("DELETE FROM refuels WHERE id = ?").run(Number(m[1])); // false positive (sensor noise)
+      return json(res, 200, { ok: true });
+    }
+
+    if (method === "GET" && path === "/api/tariffs") {
+      return json(res, 200, db.prepare("SELECT * FROM tariffs ORDER BY valid_from DESC, id DESC").all());
+    }
+    if (method === "POST" && path === "/api/tariffs") {
+      const b = await readBody(req);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.validFrom))) throw new HttpError(400, "validFrom must be YYYY-MM-DD");
+      try {
+        parseTariff(String(b.spec));
+      } catch (e) {
+        throw new HttpError(400, String((e as Error).message));
+      }
+      const standing = b.standingP === undefined || b.standingP === "" ? null : Number(b.standingP);
+      const r = db
+        .prepare("INSERT INTO tariffs(valid_from, spec, standing_p, name) VALUES(?, ?, ?, ?)")
+        .run(b.validFrom, String(b.spec), standing, b.name ? String(b.name).slice(0, 80) : null);
+      return json(res, 200, { id: Number(r.lastInsertRowid) });
+    }
+    m = path.match(/^\/api\/tariffs\/(\d+)$/);
+    if (method === "DELETE" && m) {
+      db.prepare("DELETE FROM tariffs WHERE id = ?").run(Number(m[1]));
+      return json(res, 200, { ok: true });
+    }
+
+    throw new HttpError(404, "not found");
+  }
+
+  function serveStatic(res: ServerResponse, path: string) {
+    if (!staticRoot) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      return res.end("Dashboard not built. Run: npm run build:web");
+    }
+    let file = normalize(join(staticRoot, decodeURIComponent(path)));
+    if (!file.startsWith(staticRoot)) {
+      res.writeHead(403);
+      return res.end();
+    }
+    if (!existsSync(file) || statSync(file).isDirectory()) file = join(staticRoot, "index.html"); // SPA fallback
+    const ext = extname(file);
+    const immutable = path.startsWith("/assets/");
+    res.writeHead(200, {
+      "Content-Type": MIME[ext] ?? "application/octet-stream",
+      "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+    });
+    res.end(readFileSync(file));
+  }
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", "http://x");
+      if (url.pathname.startsWith("/api/")) return await api(req, res, url.pathname, url.searchParams);
+      if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
+      serveStatic(res, url.pathname);
+    } catch (e: any) {
+      const status = e instanceof HttpError ? e.status : (e?.status ?? 500);
+      if (status >= 500) log(`server error: ${e?.stack ?? e}`);
+      json(res, status, { error: String(e?.message ?? e) });
+    }
+  });
+  server.listen(opts.port, opts.host, () => log(`server listening on ${opts.host}:${opts.port}`));
+  return server;
+}
