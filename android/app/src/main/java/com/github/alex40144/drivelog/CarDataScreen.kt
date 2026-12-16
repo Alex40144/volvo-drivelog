@@ -10,6 +10,7 @@ import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.core.content.ContextCompat
@@ -17,7 +18,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import java.util.concurrent.Executors
 
-/** Paged list of every vehicle property: live value, or "no data". Refreshes every 2 s. */
+/** Paged list of every vehicle property: live value, or "no data". Refreshes every 5 s. */
 class CarDataScreen(ctx: CarContext) : Screen(ctx) {
     // Paging happens in place: pushing a screen per page would hit the host's screen-stack limit.
     private var page = 0
@@ -29,15 +30,20 @@ class CarDataScreen(ctx: CarContext) : Screen(ctx) {
     private val refresh = object : Runnable {
         override fun run() {
             io.execute {
-                val all = CarData.readAll(carContext)
-                items = all
-                if (!uploaded) {
-                    uploaded = true
-                    Uploader.uploadCarData(carContext, all) // one snapshot per screen visit
+                try {
+                    val all = CarData.readAll(carContext)
+                    items = all
+                    if (!uploaded) {
+                        uploaded = true
+                        Uploader.uploadCarData(carContext, all) // one snapshot per screen visit
+                    }
+                } catch (t: Throwable) {
+                    // Show the problem on screen rather than crashing the app.
+                    items = listOf(CarData.Item("ERROR", 0, false, "${t.javaClass.simpleName}: ${t.message}", null))
                 }
                 main.post { invalidate() }
             }
-            main.postDelayed(this, 2_000)
+            main.postDelayed(this, 5_000)
         }
     }
 
@@ -57,7 +63,18 @@ class CarDataScreen(ctx: CarContext) : Screen(ctx) {
         20
     }
 
-    override fun onGetTemplate(): Template {
+    override fun onGetTemplate(): Template = try {
+        buildTemplate()
+    } catch (t: Throwable) {
+        // If the host rejects the template, show why instead of crashing, and report it.
+        val msg = "${t.javaClass.simpleName}: ${t.message}"
+        io.execute {
+            Uploader.uploadCarData(carContext, listOf(CarData.Item("TEMPLATE_ERROR", 0, false, msg, null)) + (items ?: emptyList()))
+        }
+        MessageTemplate.Builder(msg).setTitle("Car data error").setHeaderAction(Action.BACK).build()
+    }
+
+    private fun buildTemplate(): Template {
         val all = items
         val builder = ListTemplate.Builder().setHeaderAction(Action.BACK)
         if (all == null) return builder.setTitle("Car data").setLoading(true).build()

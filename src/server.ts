@@ -195,6 +195,16 @@ export function startServer(db: Db, opts: ServerOptions): Server {
       return json(res, 200, { ok: true });
     }
 
+    if (method === "POST" && path === "/api/crash") {
+      if (!carAuthed()) throw new HttpError(401, "unauthorized");
+      const body = await readBody(req);
+      const text = String(body.text ?? "").slice(0, 20000);
+      db.prepare("INSERT INTO kv(key, value) VALUES('last_app_crash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(JSON.stringify({ at: new Date().toISOString(), text }));
+      log(`in-car app crash report:\n${text}`);
+      return json(res, 200, { ok: true });
+    }
+
     if (method === "POST" && path === "/api/points") {
       if (!carAuthed()) throw new HttpError(401, "unauthorized");
       const result = storePoints(db, await readBody(req));

@@ -24,9 +24,11 @@ object CarData {
 
     @Volatile private var car: Car? = null
 
-    private fun manager(ctx: Context): CarPropertyManager? {
+    private fun manager(ctx: Context): CarPropertyManager? = try {
         val c = car ?: Car.createCar(ctx.applicationContext).also { car = it }
-        return c?.getCarManager(Car.PROPERTY_SERVICE) as? CarPropertyManager
+        c?.getCarManager(Car.PROPERTY_SERVICE) as? CarPropertyManager
+    } catch (t: Throwable) {
+        null
     }
 
     fun readAll(ctx: Context): List<Item> {
@@ -38,7 +40,7 @@ object CarData {
     private fun read(cpm: CarPropertyManager, name: String, id: Int): Item {
         val cfg = try {
             cpm.getCarPropertyConfig(id)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             null
         } ?: return Item(name, id, false, "no data", null)
 
@@ -58,7 +60,7 @@ object CarData {
                 }
             } catch (e: SecurityException) {
                 "no permission"
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 "error: ${e.javaClass.simpleName}"
             }
             parts += if (areas.size > 1) "${areaLabel(area)}=$text" else text
