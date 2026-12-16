@@ -32,6 +32,8 @@ export function storePoints(db: Db, body: any): { accepted: number; stored: numb
       const lon = num(p?.lon);
       const t = num(p?.t);
       if (lat === null || lon === null || t === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+      // Drop fixes with an impossible clock (the car's GPS sometimes reports 2018 before its first real fix).
+      if (t < Date.parse("2024-01-01") || t > Date.now() + 864e5) continue;
       accepted++;
       const r = ins.run(new Date(t).toISOString(), lat, lon, num(p.acc), num(p.speed), num(p.bearing), num(p.alt), device, now);
       stored += Number(r.changes);

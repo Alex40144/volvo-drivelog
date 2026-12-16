@@ -203,6 +203,7 @@ test("server: ingest, login, summary, pending costs, tariffs", async () => {
     { t: Date.parse("2026-12-15T06:52:00Z"), lat: 51.7, lon: -2.3, speed: 10 },
     { t: Date.parse("2026-12-15T06:52:05Z"), lat: 51.701, lon: -2.3 },
     { t: 1, lat: 999, lon: 0 },
+    { t: Date.parse("2018-03-01T00:00:00Z"), lat: 51.7, lon: -2.3 }, // bad GPS clock
   ];
   const ingest = (tok: string) => req("/api/points", { method: "POST", body: JSON.stringify({ points: pts }), headers: { Authorization: `Bearer ${tok}` } });
   assert.equal((await ingest("wrong")).status, 401);
