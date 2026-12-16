@@ -237,6 +237,11 @@ test("server: ingest, login, summary, pending costs, tariffs", async () => {
   assert.equal(sum.totalCostP, 5870);
   const heatmap = await (await req("/api/heat", {}, cookie)).json();
   assert.equal(heatmap.route.length, 2);
+  const tripRows = await (await req("/api/trips?from=2026-12-01&to=2027-01-01", {}, cookie)).json();
+  assert.equal(tripRows[0].km, 13);
+  const route = await (await req(`/api/trips/${tripRows[0].id}/route`, {}, cookie)).json();
+  assert.equal(route.length, 2);
+  assert.equal((await req("/api/trips/999/route", {}, cookie)).status, 404);
   const monthlyRows = await (await req("/api/monthly", {}, cookie)).json();
   assert.equal(monthlyRows[0].month, "2026-12");
 

@@ -48,6 +48,7 @@ const server = startServer(db, {
   dashboardPassword: process.env.DASHBOARD_PASSWORD || undefined,
   staticDir: process.env.WEB_DIR || "web/dist",
   secureCookies: process.env.INSECURE_COOKIES !== "1",
+  usableKwh: num("USABLE_KWH", 15),
 });
 
 

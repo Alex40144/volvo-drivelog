@@ -21,6 +21,7 @@ export type ServerOptions = {
   dashboardPassword?: string;
   staticDir?: string;
   secureCookies?: boolean;
+  usableKwh?: number;
   log?: (m: string) => void;
 };
 
@@ -246,8 +247,24 @@ export function startServer(db: Db, opts: ServerOptions): Server {
             `SELECT t.*, (SELECT count(*) FROM gps_points g WHERE g.ts >= t.start_ts AND g.ts <= coalesce(t.end_ts, '9999')) points
              FROM trips t WHERE start_ts >= ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 200`,
           )
-          .all(from, to),
+          .all(from, to)
+          .map((t: any) => ({
+            ...t,
+            km: t.end_odo_km != null && t.start_odo_km != null ? t.end_odo_km - t.start_odo_km : null,
+            litres_used: t.end_fuel_l != null && t.start_fuel_l != null ? Math.max(0, t.start_fuel_l - t.end_fuel_l) : null,
+            kwh_used:
+              t.end_soc != null && t.start_soc != null ? (Math.max(0, t.start_soc - t.end_soc) / 100) * (opts.usableKwh ?? 15) : null,
+          })),
       );
+    }
+    const routeMatch = path.match(/^\/api\/trips\/(\d+)\/route$/);
+    if (method === "GET" && routeMatch) {
+      const t = db.prepare("SELECT start_ts, end_ts FROM trips WHERE id = ?").get(Number(routeMatch[1])) as any;
+      if (!t) throw new HttpError(404, "no such trip");
+      const pts = db
+        .prepare("SELECT lat, lon FROM gps_points WHERE ts >= ? AND ts <= ? ORDER BY ts")
+        .all(t.start_ts, t.end_ts ?? "9999") as any[];
+      return json(res, 200, pts.map((p) => [p.lat, p.lon]));
     }
     if (method === "GET" && path === "/api/charges") {
       const rows = db.prepare("SELECT * FROM charges WHERE start_ts >= ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 200").all(from, to) as any[];

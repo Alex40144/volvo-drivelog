@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { AuthError, api, post } from "./api";
 import Overview from "./Overview";
+import Log from "./Log";
 import MapView from "./MapView";
 import Pending from "./Pending";
 import Settings from "./Settings";
 
-type Tab = "overview" | "map" | "pending" | "settings";
+type Tab = "overview" | "log" | "map" | "pending" | "settings";
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -34,6 +35,7 @@ export default function App() {
 
   const tabs: [Tab, string][] = [
     ["overview", "Costs"],
+    ["log", "Log"],
     ["map", "Map"],
     ["pending", pendingCount ? `Needs cost (${pendingCount})` : "Needs cost"],
     ["settings", "Settings"],
@@ -53,6 +55,7 @@ export default function App() {
       </header>
       <main className={tab === "map" ? "full" : ""}>
         {tab === "overview" && <Overview />}
+        {tab === "log" && <Log />}
         {tab === "map" && <MapView />}
         {tab === "pending" && <Pending onChange={refreshPending} />}
         {tab === "settings" && <Settings onLogout={() => setAuthed(false)} />}

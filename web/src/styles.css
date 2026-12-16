@@ -40,3 +40,6 @@ th { color: var(--muted); font-weight: 500; font-size: .85rem; }
 .grid label { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
 .map-bar { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; padding: .6rem 1rem; }
 .map { flex: 1; min-height: 60vh; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--panel); }
+.trip-map { height: 320px; border-radius: 10px; border: 1px solid var(--line); }
