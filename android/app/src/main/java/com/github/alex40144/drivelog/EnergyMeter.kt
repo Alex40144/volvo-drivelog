@@ -46,8 +46,9 @@ class EnergyMeter(private val context: Context) {
         val prev = lastPowerMw
         if (prev != null && atNs > lastPowerAtNs) {
             val hours = (atNs - lastPowerAtNs) / 3.6e12
-            // Ignore gaps over a minute (car asleep, callback paused) rather than guess.
-            if (hours < 1.0 / 60) {
+            // Ignore gaps over 5 minutes (car asleep, callback paused) rather than guess.
+            // Shorter gaps are fine: the car may only report power when it changes.
+            if (hours < 5.0 / 60) {
                 val wh = prev / 1000.0 * hours
                 if (wh < 0) whOut += -wh else whIn += wh
             }
@@ -86,6 +87,9 @@ class EnergyMeter(private val context: Context) {
     @Synchronized
     fun take(): Sample {
         if (!subscribed) start()
+        // Count the time since the last power event at that power, in case the car only reports
+        // changes (steady cruising would otherwise be missed until the next change).
+        lastPowerMw?.let { integrate(it, android.os.SystemClock.elapsedRealtimeNanos()) }
         val m = cpm
         val out = if (subscribed) whOut else null
         val inn = if (subscribed) whIn else null
