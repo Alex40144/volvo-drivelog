@@ -169,10 +169,44 @@ const ELEC_PRICE = `SELECT sum(cost_p) cost, sum(kwh_battery) qty FROM (
 const FUEL_PRICE = `SELECT sum(cost_p) cost, sum(litres) qty FROM (
   SELECT cost_p, litres FROM refuels WHERE cost_p IS NOT NULL AND litres > 0 AND ts {cmp} ORDER BY ts {ord} LIMIT 3)`;
 
+/**
+ * GPS window of a trip. The logger notices a trip up to a poll interval after the car starts,
+ * so look back up to 10 minutes, but not into the previous trip.
+ */
+export function tripWindow(db: Db, t: { start_ts: string; end_ts: string | null }): [string, string] {
+  const prev = db.prepare("SELECT max(end_ts) e FROM trips WHERE end_ts <= ?").get(t.start_ts) as any;
+  let from = new Date(Date.parse(t.start_ts) - 10 * 60_000).toISOString();
+  if (prev?.e && prev.e > from) from = prev.e;
+  return [from, t.end_ts ?? "9999"];
+}
+
+/** Battery energy from the in-car app's power readings: drawn, regenerated and net (kWh). */
+function tripEnergy(db: Db, from: string, to: string) {
+  const r = db
+    .prepare(
+      `SELECT count(wh_out) n, sum(wh_out) out_wh, sum(wh_in) in_wh,
+         (SELECT battery_wh FROM gps_points WHERE ts > ? AND ts <= ? AND battery_wh IS NOT NULL ORDER BY ts LIMIT 1) first_wh,
+         (SELECT battery_wh FROM gps_points WHERE ts > ? AND ts <= ? AND battery_wh IS NOT NULL ORDER BY ts DESC LIMIT 1) last_wh
+       FROM gps_points WHERE ts > ? AND ts <= ?`,
+    )
+    .get(from, to, from, to, from, to) as any;
+  if (!r.n) return null;
+  return {
+    used_kwh: r.out_wh / 1000,
+    regen_kwh: r.in_wh / 1000,
+    net_kwh: (r.out_wh - r.in_wh) / 1000,
+    battery_start_kwh: r.first_wh != null ? r.first_wh / 1000 : null,
+    battery_end_kwh: r.last_wh != null ? r.last_wh / 1000 : null,
+  };
+}
+
 export function tripWithCost(db: Db, t: any, usableKwh: number) {
   const km = t.end_odo_km != null && t.start_odo_km != null ? t.end_odo_km - t.start_odo_km : null;
   const litres = t.end_fuel_l != null && t.start_fuel_l != null ? Math.max(0, t.start_fuel_l - t.end_fuel_l) : null;
-  const kwh = t.end_soc != null && t.start_soc != null ? (Math.max(0, t.start_soc - t.end_soc) / 100) * usableKwh : null;
+  const energy = tripEnergy(db, ...tripWindow(db, t));
+  const socKwh = t.end_soc != null && t.start_soc != null ? (Math.max(0, t.start_soc - t.end_soc) / 100) * usableKwh : null;
+  // Prefer the car's own power readings; fall back to the Volvo API's battery % change.
+  const kwh = energy ? Math.max(0, energy.net_kwh) : socKwh;
   const at = t.end_ts ?? t.start_ts;
   const pKwh = kwh ? unitPrice(db, ELEC_PRICE, at) : null;
   const pL = litres ? unitPrice(db, FUEL_PRICE, at) : null;
@@ -184,6 +218,8 @@ export function tripWithCost(db: Db, t: any, usableKwh: number) {
     km,
     litres_used: litres,
     kwh_used: kwh,
+    kwh_source: energy ? "car" : socKwh != null ? "soc" : null,
+    energy,
     elec_cost_p: elec,
     fuel_cost_p: fuel,
     p_per_kwh: pKwh,
@@ -192,6 +228,40 @@ export function tripWithCost(db: Db, t: any, usableKwh: number) {
     // true when some energy used has no price yet (e.g. petrol before the first refuel has a cost)
     cost_partial: elec == null || fuel == null,
   };
+}
+
+export type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" | "petrol" | null };
+
+/**
+ * What powered the car between each GPS point and the one before it, from the in-car app's
+ * readings. The car doesn't expose engine state, so petrol is inferred:
+ *  - the fuel reading dropped, or
+ *  - the battery is being charged while speeding up (the engine charging it), or
+ *  - moving above 15 km/h while the battery supplies under 1.5 kW (the engine must be pulling).
+ * Regen is energy into the battery while not speeding up (braking, lifting off, downhill).
+ * Otherwise the battery is driving.
+ */
+export function routeModes(pts: any[]): RoutePoint[] {
+  return pts.map((p, i) => {
+    const prev = pts[i - 1];
+    const base = { lat: p.lat, lon: p.lon };
+    if (!prev || p.wh_out == null || p.wh_in == null) return { ...base, mode: null };
+    const hours = (Date.parse(p.ts) - Date.parse(prev.ts)) / 3.6e6;
+    if (hours <= 0 || hours > 0.25) return { ...base, mode: null };
+    const kmh = (q: any) => q.car_speed_kmh ?? (q.speed_ms != null ? q.speed_ms * 3.6 : null);
+    const v0 = kmh(prev);
+    const v1 = kmh(p);
+    const avg = v0 != null && v1 != null ? (v0 + v1) / 2 : (v1 ?? v0 ?? 0);
+    const speedingUp = v0 != null && v1 != null && v1 > v0 + 1;
+    const netOutW = (p.wh_out - p.wh_in) / hours;
+    const fuelDrop = prev.fuel_ml != null && p.fuel_ml != null && p.fuel_ml < prev.fuel_ml;
+    let mode: RoutePoint["mode"];
+    if (fuelDrop) mode = "petrol";
+    else if (p.wh_in > p.wh_out) mode = speedingUp ? "petrol" : "regen";
+    else if (avg > 15 && netOutW < 1500) mode = "petrol";
+    else mode = "battery";
+    return { ...base, mode };
+  });
 }
 
 export function startServer(db: Db, opts: ServerOptions): Server {
@@ -280,7 +350,7 @@ export function startServer(db: Db, opts: ServerOptions): Server {
     if (method === "GET" && path === "/api/trips") {
       const trips = db
         .prepare(
-          `SELECT t.*, (SELECT count(*) FROM gps_points g WHERE g.ts >= t.start_ts AND g.ts <= coalesce(t.end_ts, '9999')) points
+          `SELECT t.*, (SELECT count(*) FROM gps_points g WHERE g.ts > strftime('%Y-%m-%dT%H:%M:%fZ', t.start_ts, '-10 minutes') AND g.ts <= coalesce(t.end_ts, '9999')) points
            FROM trips t WHERE start_ts >= ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 200`,
         )
         .all(from, to) as any[];
@@ -290,10 +360,11 @@ export function startServer(db: Db, opts: ServerOptions): Server {
     if (method === "GET" && routeMatch) {
       const t = db.prepare("SELECT start_ts, end_ts FROM trips WHERE id = ?").get(Number(routeMatch[1])) as any;
       if (!t) throw new HttpError(404, "no such trip");
+      const [wFrom, wTo] = tripWindow(db, t);
       const pts = db
-        .prepare("SELECT lat, lon FROM gps_points WHERE ts >= ? AND ts <= ? ORDER BY ts")
-        .all(t.start_ts, t.end_ts ?? "9999") as any[];
-      return json(res, 200, pts.map((p) => [p.lat, p.lon]));
+        .prepare("SELECT ts, lat, lon, speed_ms, wh_out, wh_in, car_speed_kmh, fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? ORDER BY ts")
+        .all(wFrom, wTo) as any[];
+      return json(res, 200, routeModes(pts));
     }
     if (method === "GET" && path === "/api/charges") {
       const rows = db.prepare("SELECT * FROM charges WHERE start_ts >= ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 200").all(from, to) as any[];

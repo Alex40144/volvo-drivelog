@@ -116,4 +116,6 @@ function migrate(db: Db) {
   };
   add("charges", "last_charging_ts", "TEXT"); // last time the car reported CHARGING (or the SoC rose)
   add("charges", "unplugged_ts", "TEXT"); // when the cable came out; end_ts is when charging stopped
+  // From the in-car app (0.3.0+): Wh out of / into the battery since the previous point, and readings at the point.
+  for (const col of ["wh_out", "wh_in", "power_w", "battery_wh", "car_speed_kmh", "fuel_ml"]) add("gps_points", col, "REAL");
 }

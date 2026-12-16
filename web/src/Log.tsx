@@ -18,7 +18,17 @@ type Trip = {
   elec_cost_p: number | null;
   fuel_cost_p: number | null;
   cost_partial: boolean;
+  kwh_source: "car" | "soc" | null;
+  energy: {
+    used_kwh: number;
+    regen_kwh: number;
+    net_kwh: number;
+    battery_start_kwh: number | null;
+    battery_end_kwh: number | null;
+  } | null;
 };
+type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" | "petrol" | null };
+const MODE_COLOUR = { battery: "#38bdf8", regen: "#22c55e", petrol: "#f97316", none: "#94a3b8" };
 type Charge = {
   id: number;
   start_ts: string;
@@ -85,7 +95,9 @@ export default function Log() {
                 <th>Took</th>
                 <th>Miles</th>
                 <th>Battery</th>
-                <th>kWh</th>
+                <th title="Net battery energy (used minus regenerated). ≈ means estimated from the battery %.">kWh</th>
+                <th>Regen</th>
+                <th>mi/kWh</th>
                 <th>Petrol L</th>
                 <th>Cost</th>
                 <th>p/mi</th>
@@ -103,7 +115,12 @@ export default function Log() {
                     <td>{duration(t.start_ts, t.end_ts)}</td>
                     <td>{miles(t.km)}</td>
                     <td>{soc(t.start_soc, t.end_soc)}</td>
-                    <td>{num(t.kwh_used)}</td>
+                    <td>
+                      {t.kwh_source === "soc" && t.kwh_used ? "≈" : ""}
+                      {num(t.kwh_used)}
+                    </td>
+                    <td>{t.energy ? num(t.energy.regen_kwh, 2) : "–"}</td>
+                    <td>{t.kwh_used && t.km ? (t.km / 1.609344 / t.kwh_used).toFixed(1) : "–"}</td>
                     <td>{num(t.litres_used)}</td>
                     <td title={tripCostTitle(t)}>
                       {gbp(t.cost_p)}
@@ -114,7 +131,17 @@ export default function Log() {
                   </tr>
                   {open === t.id && (
                     <tr>
-                      <td colSpan={9}>
+                      <td colSpan={11}>
+                        {t.energy && (
+                          <p className="small">
+                            Battery used {t.energy.used_kwh.toFixed(2)} kWh · regenerated {t.energy.regen_kwh.toFixed(2)} kWh · net{" "}
+                            {t.energy.net_kwh.toFixed(2)} kWh
+                            {t.energy.used_kwh > 0 && ` · regen recovered ${Math.round((t.energy.regen_kwh / t.energy.used_kwh) * 100)}%`}
+                            {t.energy.battery_start_kwh != null &&
+                              t.energy.battery_end_kwh != null &&
+                              ` · battery ${t.energy.battery_start_kwh.toFixed(1)}→${t.energy.battery_end_kwh.toFixed(1)} kWh`}
+                          </p>
+                        )}
                         <TripMap id={t.id} />
                       </td>
                     </tr>
@@ -203,22 +230,56 @@ export default function Log() {
 
 function TripMap({ id }: { id: number }) {
   const el = useRef<HTMLDivElement>(null);
+  const [hasModes, setHasModes] = useState(false);
   useEffect(() => {
     if (!el.current) return;
     const m = L.map(el.current, { scrollWheelZoom: false });
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(m);
     let alive = true;
-    api<[number, number][]>(`/api/trips/${id}/route`).then((pts) => {
+    api<RoutePoint[]>(`/api/trips/${id}/route`).then((pts) => {
       if (!alive || pts.length === 0) return;
-      L.polyline(pts, { color: "#38bdf8", weight: 4 }).addTo(m);
-      L.circleMarker(pts[0], { radius: 6, color: "#22c55e", fillOpacity: 1 }).addTo(m);
-      L.circleMarker(pts[pts.length - 1], { radius: 6, color: "#ef4444", fillOpacity: 1 }).addTo(m);
-      m.fitBounds(L.latLngBounds(pts), { padding: [20, 20] });
+      // One polyline per run of the same mode, each starting at the previous run's last point.
+      let run: [number, number][] = [[pts[0].lat, pts[0].lon]];
+      let mode = pts[1]?.mode ?? null;
+      const flush = () => {
+        if (run.length > 1) L.polyline(run, { color: MODE_COLOUR[mode ?? "none"], weight: 5 }).addTo(m);
+      };
+      for (let i = 1; i < pts.length; i++) {
+        const p = pts[i];
+        if (p.mode !== mode) {
+          flush();
+          run = [run[run.length - 1]];
+          mode = p.mode;
+        }
+        run.push([p.lat, p.lon]);
+      }
+      flush();
+      L.circleMarker([pts[0].lat, pts[0].lon], { radius: 6, color: "#ffffff", fillColor: "#22c55e", weight: 2, fillOpacity: 1 }).addTo(m);
+      const last = pts[pts.length - 1];
+      L.circleMarker([last.lat, last.lon], { radius: 6, color: "#ffffff", fillColor: "#ef4444", weight: 2, fillOpacity: 1 }).addTo(m);
+      m.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lon] as [number, number])), { padding: [20, 20] });
+      setHasModes(pts.some((p) => p.mode));
     });
     return () => {
       alive = false;
       m.remove();
     };
   }, [id]);
-  return <div ref={el} className="trip-map" />;
+  return (
+    <>
+      <div ref={el} className="trip-map" />
+      <div className="legend small muted">
+        {hasModes ? (
+          <>
+            <span><i style={{ background: MODE_COLOUR.battery }} /> battery</span>
+            <span><i style={{ background: MODE_COLOUR.regen }} /> regen</span>
+            <span><i style={{ background: MODE_COLOUR.petrol }} /> petrol (inferred)</span>
+            <span><i style={{ background: MODE_COLOUR.none }} /> no data</span>
+          </>
+        ) : (
+          "Energy colours need in-car app 0.3.0 or later."
+        )}
+      </div>
+    </>
+  );
 }

@@ -43,3 +43,5 @@ th { color: var(--muted); font-weight: 500; font-size: .85rem; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: var(--panel); }
 .trip-map { height: 320px; border-radius: 10px; border: 1px solid var(--line); }
+.legend { display: flex; gap: 1rem; flex-wrap: wrap; margin: .4rem 0 .2rem; }
+.legend i { display: inline-block; width: 18px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: .3rem; }

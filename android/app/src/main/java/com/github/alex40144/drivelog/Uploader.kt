@@ -81,6 +81,14 @@ object Uploader {
                 p.speed?.let { put("speed", it.toDouble()) }
                 p.bearing?.let { put("bearing", it.toDouble()) }
                 p.alt?.let { put("alt", it) }
+                p.e?.let { e ->
+                    e.whOut?.let { put("whOut", it) }
+                    e.whIn?.let { put("whIn", it) }
+                    e.powerW?.let { put("powerW", it) }
+                    e.batteryWh?.let { put("batteryWh", it) }
+                    e.speedKmh?.let { put("carSpeedKmh", it) }
+                    e.fuelMl?.let { put("fuelMl", it) }
+                }
             })
         }
         val body = JSONObject().put("device", "car").put("points", arr).toString().toByteArray()

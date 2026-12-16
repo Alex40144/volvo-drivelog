@@ -245,6 +245,7 @@ test("server: ingest, login, summary, pending costs, tariffs", async () => {
   assert.equal(tripRows[0].cost_p, 0, "no fuel or battery used, so it costs nothing");
   const route = await (await req(`/api/trips/${tripRows[0].id}/route`, {}, cookie)).json();
   assert.equal(route.length, 2);
+  assert.equal(route[0].mode, null, "no energy data from older app versions");
   assert.equal((await req("/api/trips/999/route", {}, cookie)).status, 404);
   const monthlyRows = await (await req("/api/monthly", {}, cookie)).json();
   assert.equal(monthlyRows[0].month, "2026-12");
@@ -282,6 +283,41 @@ test("trip cost uses recent charge and refuel prices", async () => {
   const p = tripWithCost(db, t, 15);
   assert.equal(p.cost_p, 60);
   assert.equal(p.cost_partial, true);
+});
+
+test("trip energy comes from the car's power readings when present", async () => {
+  const { tripWithCost } = await import("../src/server.ts");
+  const { storePoints } = await import("../src/ingest.ts");
+  const { db } = setup();
+  db.prepare("INSERT INTO trips(start_ts, end_ts, start_odo_km, end_odo_km, start_soc, end_soc) VALUES('2026-12-17T08:00:00Z','2026-12-17T08:30:00Z',0,16.09344,90,70)").run();
+  const t0 = Date.parse("2026-12-17T07:57:00Z"); // app starts logging before the logger notices the trip
+  const points = Array.from({ length: 10 }, (_, i) => ({
+    t: t0 + i * 120_000, lat: 51.5 + i * 0.01, lon: -2.5,
+    whOut: 300, whIn: i % 2 ? 50 : 0, powerW: i % 2 ? 5000 : -9000, batteryWh: 11000 - i * 275, carSpeedKmh: 50,
+  }));
+  assert.equal(storePoints(db, { device: "car", points }).stored, 10);
+  const trip = db.prepare("SELECT * FROM trips").get();
+  const c = tripWithCost(db, trip, 15);
+  assert.equal(c.kwh_source, "car");
+  assert.ok(Math.abs(c.energy.used_kwh - 3) < 1e-9);
+  assert.ok(Math.abs(c.energy.regen_kwh - 0.25) < 1e-9);
+  assert.ok(Math.abs(c.energy.net_kwh - 2.75) < 1e-9);
+  assert.ok(Math.abs(c.kwh_used - 2.75) < 1e-9, "net car energy replaces the % estimate (3 kWh)");
+  assert.equal(c.energy.battery_start_kwh, 11);
+
+  const { routeModes } = await import("../src/server.ts");
+  const at = (s: number) => new Date(t0 + s * 1000).toISOString();
+  const seg = (s: number, o: any) => ({ ts: at(s), lat: 0, lon: 0, wh_out: 0, wh_in: 0, ...o });
+  const modes = routeModes([
+    seg(0, { car_speed_kmh: 50 }),
+    seg(10, { car_speed_kmh: 55, wh_out: 30 }), // 10.8 kW out: battery
+    seg(20, { car_speed_kmh: 40, wh_in: 10 }), // charging while slowing: regen
+    seg(30, { car_speed_kmh: 60, wh_in: 5 }), // charging while speeding up: engine
+    seg(40, { car_speed_kmh: 100, wh_out: 1 }), // 100 km/h on 0.36 kW: engine
+    seg(50, { car_speed_kmh: 100, wh_out: 40, fuel_ml: 30000 }),
+    seg(60, { car_speed_kmh: 100, wh_out: 40, fuel_ml: 29900 }), // fuel dropped
+  ]).map((r) => r.mode);
+  assert.deepEqual(modes, [null, "battery", "regen", "petrol", "petrol", "battery", "petrol"]);
 });
 
 test("dated tariff in the database overrides .env from its start date", async () => {

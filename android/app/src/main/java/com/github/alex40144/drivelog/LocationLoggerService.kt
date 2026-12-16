@@ -29,6 +29,7 @@ class LocationLoggerService : Service(), LocationListener {
     private lateinit var thread: HandlerThread
     private lateinit var handler: Handler
     private var lastStored: Location? = null
+    private lateinit var energy: EnergyMeter
 
     private val uploadTick = object : Runnable {
         override fun run() {
@@ -43,6 +44,7 @@ class LocationLoggerService : Service(), LocationListener {
         super.onCreate()
         thread = HandlerThread("drivelog").also { it.start() }
         handler = Handler(thread.looper)
+        energy = EnergyMeter(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,6 +64,8 @@ class LocationLoggerService : Service(), LocationListener {
             }
             handler.postDelayed(uploadTick, UPLOAD_EVERY_MS)
         }
+        // Retried here because the car-data permission may have been granted since the last start.
+        handler.post { energy.start() }
         return START_STICKY
     }
 
@@ -70,7 +74,7 @@ class LocationLoggerService : Service(), LocationListener {
         if (location.hasAccuracy() && location.accuracy > MAX_ACCURACY_M) return
         val prev = lastStored
         if (prev != null && location.distanceTo(prev) < MIN_DISTANCE_M && location.time - prev.time < 60_000) return
-        PointStore.get(this).add(location)
+        PointStore.get(this).add(location, energy.take())
         lastStored = location
         lastFixAt = System.currentTimeMillis()
     }
@@ -78,6 +82,7 @@ class LocationLoggerService : Service(), LocationListener {
     override fun onDestroy() {
         running = false
         getSystemService(LocationManager::class.java).removeUpdates(this)
+        energy.stop()
         handler.removeCallbacksAndMessages(null)
         // One last upload attempt, then stop the thread.
         handler.post { Uploader.uploadAll(this); thread.quitSafely() }
