@@ -239,6 +239,7 @@ test("server: ingest, login, summary, pending costs, tariffs", async () => {
   assert.equal(heatmap.route.length, 2);
   const tripRows = await (await req("/api/trips?from=2026-12-01&to=2027-01-01", {}, cookie)).json();
   assert.equal(tripRows[0].km, 13);
+  assert.equal(tripRows[0].cost_p, 0, "no fuel or battery used, so it costs nothing");
   const route = await (await req(`/api/trips/${tripRows[0].id}/route`, {}, cookie)).json();
   assert.equal(route.length, 2);
   assert.equal((await req("/api/trips/999/route", {}, cookie)).status, 404);
@@ -260,6 +261,24 @@ test("server: ingest, login, summary, pending costs, tariffs", async () => {
   // static fallback when the dashboard isn't built
   assert.equal((await req("/")).status, 404);
   server.close();
+});
+
+test("trip cost uses recent charge and refuel prices", async () => {
+  const { tripWithCost } = await import("../src/server.ts");
+  const { db } = setup();
+  db.prepare("INSERT INTO charges(start_ts, end_ts, kwh_battery, cost_p) VALUES('2026-12-14T00:30:00Z','2026-12-14T05:30:00Z',10,100)").run();
+  db.prepare("INSERT INTO refuels(ts, litres, cost_p) VALUES('2026-12-14T12:00:00Z', 40, 6000)").run();
+  const t = { start_ts: "2026-12-15T07:00:00Z", end_ts: "2026-12-15T08:00:00Z", start_soc: 80, end_soc: 40, start_fuel_l: 30, end_fuel_l: 28, start_odo_km: 0, end_odo_km: 50 };
+  const c = tripWithCost(db, t, 15);
+  assert.equal(c.kwh_used, 6); // 40% of 15
+  assert.equal(c.elec_cost_p, 60); // 6 kWh at 10p
+  assert.equal(c.fuel_cost_p, 300); // 2 L at 150p
+  assert.equal(c.cost_p, 360);
+  assert.equal(c.cost_partial, false);
+  db.exec("DELETE FROM refuels");
+  const p = tripWithCost(db, t, 15);
+  assert.equal(p.cost_p, 60);
+  assert.equal(p.cost_partial, true);
 });
 
 test("dated tariff in the database overrides .env from its start date", async () => {

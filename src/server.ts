@@ -155,6 +155,45 @@ export function heat(db: Db, from: string, to: string) {
 
 // ---- server ----------------------------------------------------------------
 
+// Price the energy a trip used at what it cost to put in: the average p per battery kWh of the
+// last few costed charges before the trip, and the average p/L of the last few costed refuels.
+// Falls back to the earliest costed ones after it (e.g. the first trips before any charge was costed).
+function unitPrice(db: Db, sql: string, at: string): number | null {
+  const before = db.prepare(sql.replace("{cmp}", "<= ?").replace("{ord}", "DESC")).get(at) as any;
+  if (before?.qty > 0) return before.cost / before.qty;
+  const after = db.prepare(sql.replace("{cmp}", "> ?").replace("{ord}", "ASC")).get(at) as any;
+  return after?.qty > 0 ? after.cost / after.qty : null;
+}
+const ELEC_PRICE = `SELECT sum(cost_p) cost, sum(kwh_battery) qty FROM (
+  SELECT cost_p, kwh_battery FROM charges WHERE cost_p IS NOT NULL AND kwh_battery > 0 AND start_ts {cmp} ORDER BY start_ts {ord} LIMIT 5)`;
+const FUEL_PRICE = `SELECT sum(cost_p) cost, sum(litres) qty FROM (
+  SELECT cost_p, litres FROM refuels WHERE cost_p IS NOT NULL AND litres > 0 AND ts {cmp} ORDER BY ts {ord} LIMIT 3)`;
+
+export function tripWithCost(db: Db, t: any, usableKwh: number) {
+  const km = t.end_odo_km != null && t.start_odo_km != null ? t.end_odo_km - t.start_odo_km : null;
+  const litres = t.end_fuel_l != null && t.start_fuel_l != null ? Math.max(0, t.start_fuel_l - t.end_fuel_l) : null;
+  const kwh = t.end_soc != null && t.start_soc != null ? (Math.max(0, t.start_soc - t.end_soc) / 100) * usableKwh : null;
+  const at = t.end_ts ?? t.start_ts;
+  const pKwh = kwh ? unitPrice(db, ELEC_PRICE, at) : null;
+  const pL = litres ? unitPrice(db, FUEL_PRICE, at) : null;
+  const elec = kwh ? (pKwh != null ? kwh * pKwh : null) : 0;
+  const fuel = litres ? (pL != null ? litres * pL : null) : 0;
+  const known = (elec ?? 0) + (fuel ?? 0);
+  return {
+    ...t,
+    km,
+    litres_used: litres,
+    kwh_used: kwh,
+    elec_cost_p: elec,
+    fuel_cost_p: fuel,
+    p_per_kwh: pKwh,
+    p_per_litre: pL,
+    cost_p: elec == null && fuel == null ? null : known,
+    // true when some energy used has no price yet (e.g. petrol before the first refuel has a cost)
+    cost_partial: elec == null || fuel == null,
+  };
+}
+
 export function startServer(db: Db, opts: ServerOptions): Server {
   const log = opts.log ?? ((m) => console.log(`${new Date().toISOString()} ${m}`));
   const staticRoot = opts.staticDir && existsSync(opts.staticDir) ? resolve(opts.staticDir) : undefined;
@@ -239,23 +278,13 @@ export function startServer(db: Db, opts: ServerOptions): Server {
     if (method === "GET" && path === "/api/heat") return json(res, 200, heat(db, from, to));
 
     if (method === "GET" && path === "/api/trips") {
-      return json(
-        res,
-        200,
-        db
-          .prepare(
-            `SELECT t.*, (SELECT count(*) FROM gps_points g WHERE g.ts >= t.start_ts AND g.ts <= coalesce(t.end_ts, '9999')) points
-             FROM trips t WHERE start_ts >= ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 200`,
-          )
-          .all(from, to)
-          .map((t: any) => ({
-            ...t,
-            km: t.end_odo_km != null && t.start_odo_km != null ? t.end_odo_km - t.start_odo_km : null,
-            litres_used: t.end_fuel_l != null && t.start_fuel_l != null ? Math.max(0, t.start_fuel_l - t.end_fuel_l) : null,
-            kwh_used:
-              t.end_soc != null && t.start_soc != null ? (Math.max(0, t.start_soc - t.end_soc) / 100) * (opts.usableKwh ?? 15) : null,
-          })),
-      );
+      const trips = db
+        .prepare(
+          `SELECT t.*, (SELECT count(*) FROM gps_points g WHERE g.ts >= t.start_ts AND g.ts <= coalesce(t.end_ts, '9999')) points
+           FROM trips t WHERE start_ts >= ? AND start_ts < ? ORDER BY start_ts DESC LIMIT 200`,
+        )
+        .all(from, to) as any[];
+      return json(res, 200, trips.map((t) => tripWithCost(db, t, opts.usableKwh ?? 15)));
     }
     const routeMatch = path.match(/^\/api\/trips\/(\d+)\/route$/);
     if (method === "GET" && routeMatch) {

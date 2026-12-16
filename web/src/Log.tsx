@@ -14,6 +14,10 @@ type Trip = {
   start_soc: number | null;
   end_soc: number | null;
   points: number;
+  cost_p: number | null;
+  elec_cost_p: number | null;
+  fuel_cost_p: number | null;
+  cost_partial: boolean;
 };
 type Charge = {
   id: number;
@@ -39,6 +43,11 @@ function duration(a: string, b: string | null) {
 const span = (a: string, b: string | null) => `${when(a)}–${b ? time(b) : "now"}`;
 const soc = (a: number | null, b: number | null) => (a == null || b == null ? "–" : `${Math.round(a)}→${Math.round(b)}%`);
 
+function tripCostTitle(t: Trip) {
+  const part = (label: string, p: number | null) => `${label} ${p == null ? "no price yet" : gbp(p)}`;
+  return `${part("Electric", t.elec_cost_p)} · ${part("Petrol", t.fuel_cost_p)}`;
+}
+
 export default function Log() {
   const [period, setPeriod] = useState(0);
   const [trips, setTrips] = useState<Trip[] | null>(null);
@@ -61,6 +70,10 @@ export default function Log() {
       {error && <p className="error">{error}</p>}
 
       <h2>Trips</h2>
+      <p className="muted small">
+        Cost prices the battery and petrol each trip used at what your recent charges and refuels cost. "+?" means some of it has no
+        price yet, usually petrol before you've entered a refuel cost.
+      </p>
       {trips && trips.length === 0 && <p className="muted">No trips in this period.</p>}
       {trips && trips.length > 0 && (
         <div className="scroll">
@@ -73,6 +86,8 @@ export default function Log() {
                 <th>Battery</th>
                 <th>kWh</th>
                 <th>Petrol L</th>
+                <th>Cost</th>
+                <th>p/mi</th>
                 <th></th>
               </tr>
             </thead>
@@ -89,11 +104,16 @@ export default function Log() {
                     <td>{soc(t.start_soc, t.end_soc)}</td>
                     <td>{num(t.kwh_used)}</td>
                     <td>{num(t.litres_used)}</td>
+                    <td title={tripCostTitle(t)}>
+                      {gbp(t.cost_p)}
+                      {t.cost_partial && <span className="muted"> +?</span>}
+                    </td>
+                    <td>{t.cost_p != null && t.km ? (t.cost_p / (t.km / 1.609344)).toFixed(1) : "–"}</td>
                     <td className="muted small">{t.points ? (open === t.id ? "Hide route" : "Route") : "No GPS"}</td>
                   </tr>
                   {open === t.id && (
                     <tr>
-                      <td colSpan={7}>
+                      <td colSpan={9}>
                         <TripMap id={t.id} />
                       </td>
                     </tr>
