@@ -305,6 +305,13 @@ test("trip energy comes from the car's power readings when present", async () =>
   assert.ok(Math.abs(c.kwh_used - 2.475) < 1e-9, "net car energy replaces the % estimate (3 kWh)");
   assert.equal(c.energy.battery_start_kwh, 11);
 
+  // Gauge changed while parked (API says 19.4 -> 16.0) but the in-car reading was flat all drive.
+  db.prepare("UPDATE gps_points SET fuel_ml = 16000").run();
+  const parkedJump = tripWithCost(db, { ...trip, start_fuel_l: 19.4, end_fuel_l: 16.0 }, 15);
+  assert.equal(parkedJump.litres_used, 0);
+  db.prepare("UPDATE gps_points SET fuel_ml = 16000 - (strftime('%s', ts) - strftime('%s', '2026-12-17T07:57:00Z'))").run();
+  assert.ok(tripWithCost(db, trip, 15).litres_used > 1, "in-car fuel drop during the drive counts");
+
   const { routeModes } = await import("../src/server.ts");
   const at = (s: number) => new Date(t0 + s * 1000).toISOString();
   const seg = (s: number, o: any) => ({ ts: at(s), lat: 0, lon: 0, wh_out: 0, wh_in: 0, ...o });

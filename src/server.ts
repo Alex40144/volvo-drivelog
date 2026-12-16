@@ -205,8 +205,25 @@ function tripEnergy(db: Db, from: string, to: string) {
 
 export function tripWithCost(db: Db, t: any, usableKwh: number) {
   const km = t.end_odo_km != null && t.start_odo_km != null ? t.end_odo_km - t.start_odo_km : null;
-  const litres = t.end_fuel_l != null && t.start_fuel_l != null ? Math.max(0, t.start_fuel_l - t.end_fuel_l) : null;
-  const energy = tripEnergy(db, ...tripWindow(db, t));
+  const win = tripWindow(db, t);
+  // Prefer the in-car fuel reading taken during the drive. The Volvo API figures come from either
+  // side of the trip, so a gauge change while parked (seen 16 Dec: 19.4 -> 16.0 L at the shop)
+  // would otherwise count as petrol burned.
+  const carFuel = db
+    .prepare(
+      `SELECT count(fuel_ml) n,
+         (SELECT fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? AND fuel_ml IS NOT NULL ORDER BY ts LIMIT 1) first_ml,
+         (SELECT fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? AND fuel_ml IS NOT NULL ORDER BY ts DESC LIMIT 1) last_ml
+       FROM gps_points WHERE ts > ? AND ts <= ?`,
+    )
+    .get(...win, ...win, ...win) as any;
+  const litres =
+    carFuel.n >= 2
+      ? Math.max(0, carFuel.first_ml - carFuel.last_ml) / 1000
+      : t.end_fuel_l != null && t.start_fuel_l != null
+        ? Math.max(0, t.start_fuel_l - t.end_fuel_l)
+        : null;
+  const energy = tripEnergy(db, ...win);
   const socKwh = t.end_soc != null && t.start_soc != null ? (Math.max(0, t.start_soc - t.end_soc) / 100) * usableKwh : null;
   // Prefer the car's own power readings; fall back to the Volvo API's battery % change.
   const kwh = energy ? Math.max(0, energy.net_kwh) : socKwh;
