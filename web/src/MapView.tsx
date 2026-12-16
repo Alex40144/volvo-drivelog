@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import "leaflet.heat";
+import { HeatLayer } from "leaflet.heat";
 import { api, periods, qs } from "./api";
 import { PeriodPicker } from "./Overview";
 
@@ -34,9 +34,25 @@ export default function MapView() {
       layers.current.forEach((l) => m.removeLayer(l));
       layers.current = [];
       if (h.route.length) {
-        const heat = (L as any).heatLayer(h.route, { radius: 6, blur: 8, maxZoom: 15, minOpacity: 0.35 });
+        // leaflet.heat 1.x exports the class; there is no L.heatLayer() factory any more.
+        const heat = new HeatLayer(h.route, { radius: 6, blur: 8, maxZoom: 15, minOpacity: 0.35 }) as unknown as L.Layer;
         heat.addTo(m);
         layers.current.push(heat);
+      }
+      // Draw the route as a thin line too, so short or sparse drives are still visible.
+      // Split where consecutive points are far apart (a different drive) so we don't draw jumps.
+      const segments: [number, number][][] = [];
+      for (const p of h.route) {
+        const seg = segments[segments.length - 1];
+        const prev = seg?.[seg.length - 1];
+        if (!prev || L.latLng(prev).distanceTo(L.latLng(p)) > 2000) segments.push([p]);
+        else seg.push(p);
+      }
+      const lines = segments.filter((s) => s.length > 1);
+      if (lines.length) {
+        const line = L.polyline(lines, { color: "#38bdf8", weight: 2, opacity: 0.5 });
+        line.addTo(m);
+        layers.current.push(line);
       }
       for (const p of h.parked) {
         const c = L.circleMarker(p, { radius: 4, color: "#f59e0b", weight: 1, fillOpacity: 0.7 });
