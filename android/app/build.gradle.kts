@@ -21,8 +21,8 @@ android {
         applicationId = "com.volvo_drivelog"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.2.2"
         buildConfigField("String", "INGEST_URL", "\"${localProp("drivelog.ingestUrl")}\"")
         buildConfigField("String", "INGEST_TOKEN", "\"${localProp("drivelog.ingestToken")}\"")
     }

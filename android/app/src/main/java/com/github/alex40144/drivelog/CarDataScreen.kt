@@ -101,18 +101,20 @@ class CarDataScreen(ctx: CarContext) : Screen(ctx) {
             )
         }
 
-        val strip = ActionStrip.Builder()
-        if (missingPermissions().isNotEmpty()) {
-            strip.addAction(
+        // ListTemplate's action strip allows only ONE action with a text title (ACTIONS_CONSTRAINTS_SIMPLE,
+        // maxCustomTitles = 1); two titled actions throw IllegalArgumentException and crashed 0.2.0.
+        // So show "Allow car data" until granted, then "Send to server".
+        val missing = missingPermissions()
+        val strip = ActionStrip.Builder().addAction(
+            if (missing.isNotEmpty()) {
                 Action.Builder().setTitle("Allow car data").setOnClickListener {
-                    carContext.requestPermissions(missingPermissions()) { _, _ -> invalidate() }
-                }.build(),
-            )
-        }
-        strip.addAction(
-            Action.Builder().setTitle("Send to server").setOnClickListener {
-                io.execute { Uploader.uploadCarData(carContext, CarData.readAll(carContext)) }
-            }.build(),
+                    carContext.requestPermissions(missing) { _, _ -> invalidate() }
+                }.build()
+            } else {
+                Action.Builder().setTitle("Send to server").setOnClickListener {
+                    io.execute { Uploader.uploadCarData(carContext, CarData.readAll(carContext)) }
+                }.build()
+            },
         )
 
         return builder
