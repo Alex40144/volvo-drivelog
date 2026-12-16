@@ -191,10 +191,13 @@ function tripEnergy(db: Db, from: string, to: string) {
     )
     .get(from, to, from, to, from, to) as any;
   if (!r.n) return null;
+  // The battery's own level is the better net figure: the power readings only sample the flow and
+  // miss some of it (about a fifth on the first drive). Fall back to them when the level is missing.
+  const levelDrop = r.first_wh != null && r.last_wh != null ? (r.first_wh - r.last_wh) / 1000 : null;
   return {
     used_kwh: r.out_wh / 1000,
     regen_kwh: r.in_wh / 1000,
-    net_kwh: (r.out_wh - r.in_wh) / 1000,
+    net_kwh: levelDrop ?? (r.out_wh - r.in_wh) / 1000,
     battery_start_kwh: r.first_wh != null ? r.first_wh / 1000 : null,
     battery_end_kwh: r.last_wh != null ? r.last_wh / 1000 : null,
   };
@@ -233,13 +236,10 @@ export function tripWithCost(db: Db, t: any, usableKwh: number) {
 export type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" | "petrol" | null };
 
 /**
- * What powered the car between each GPS point and the one before it, from the in-car app's
- * readings. The car doesn't expose engine state, so petrol is inferred:
- *  - the fuel reading dropped, or
- *  - the battery is being charged while speeding up (the engine charging it), or
- *  - moving above 15 km/h while the battery supplies under 1.5 kW (the engine must be pulling).
- * Regen is energy into the battery while not speeding up (braking, lifting off, downhill).
- * Otherwise the battery is driving.
+ * What powered the car between each GPS point and the one before it, from the in-car app's readings.
+ * The car doesn't expose engine state, and town driving mixes draw and regen inside one 5 s
+ * interval, so power alone can't tell petrol apart. Petrol is only marked where the car's own
+ * fuel reading dropped. Regen is where more went into the battery than came out.
  */
 export function routeModes(pts: any[]): RoutePoint[] {
   return pts.map((p, i) => {
@@ -248,18 +248,8 @@ export function routeModes(pts: any[]): RoutePoint[] {
     if (!prev || p.wh_out == null || p.wh_in == null) return { ...base, mode: null };
     const hours = (Date.parse(p.ts) - Date.parse(prev.ts)) / 3.6e6;
     if (hours <= 0 || hours > 0.25) return { ...base, mode: null };
-    const kmh = (q: any) => q.car_speed_kmh ?? (q.speed_ms != null ? q.speed_ms * 3.6 : null);
-    const v0 = kmh(prev);
-    const v1 = kmh(p);
-    const avg = v0 != null && v1 != null ? (v0 + v1) / 2 : (v1 ?? v0 ?? 0);
-    const speedingUp = v0 != null && v1 != null && v1 > v0 + 1;
-    const netOutW = (p.wh_out - p.wh_in) / hours;
     const fuelDrop = prev.fuel_ml != null && p.fuel_ml != null && p.fuel_ml < prev.fuel_ml;
-    let mode: RoutePoint["mode"];
-    if (fuelDrop) mode = "petrol";
-    else if (p.wh_in > p.wh_out) mode = speedingUp ? "petrol" : "regen";
-    else if (avg > 15 && netOutW < 1500) mode = "petrol";
-    else mode = "battery";
+    const mode: RoutePoint["mode"] = fuelDrop ? "petrol" : p.wh_in > p.wh_out ? "regen" : "battery";
     return { ...base, mode };
   });
 }

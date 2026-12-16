@@ -301,8 +301,8 @@ test("trip energy comes from the car's power readings when present", async () =>
   assert.equal(c.kwh_source, "car");
   assert.ok(Math.abs(c.energy.used_kwh - 3) < 1e-9);
   assert.ok(Math.abs(c.energy.regen_kwh - 0.25) < 1e-9);
-  assert.ok(Math.abs(c.energy.net_kwh - 2.75) < 1e-9);
-  assert.ok(Math.abs(c.kwh_used - 2.75) < 1e-9, "net car energy replaces the % estimate (3 kWh)");
+  assert.ok(Math.abs(c.energy.net_kwh - 2.475) < 1e-9, "net from the battery level: 11000 -> 8525 Wh");
+  assert.ok(Math.abs(c.kwh_used - 2.475) < 1e-9, "net car energy replaces the % estimate (3 kWh)");
   assert.equal(c.energy.battery_start_kwh, 11);
 
   const { routeModes } = await import("../src/server.ts");
@@ -310,14 +310,14 @@ test("trip energy comes from the car's power readings when present", async () =>
   const seg = (s: number, o: any) => ({ ts: at(s), lat: 0, lon: 0, wh_out: 0, wh_in: 0, ...o });
   const modes = routeModes([
     seg(0, { car_speed_kmh: 50 }),
-    seg(10, { car_speed_kmh: 55, wh_out: 30 }), // 10.8 kW out: battery
-    seg(20, { car_speed_kmh: 40, wh_in: 10 }), // charging while slowing: regen
-    seg(30, { car_speed_kmh: 60, wh_in: 5 }), // charging while speeding up: engine
-    seg(40, { car_speed_kmh: 100, wh_out: 1 }), // 100 km/h on 0.36 kW: engine
-    seg(50, { car_speed_kmh: 100, wh_out: 40, fuel_ml: 30000 }),
-    seg(60, { car_speed_kmh: 100, wh_out: 40, fuel_ml: 29900 }), // fuel dropped
+    seg(5, { car_speed_kmh: 55, wh_out: 30 }), // drawing: battery
+    seg(10, { car_speed_kmh: 40, wh_in: 10 }), // charging while slowing: regen
+    seg(15, { car_speed_kmh: 45, wh_out: 7.8, wh_in: 22.5 }), // regen then pull away in one interval (real trip 4): regen
+    seg(20, { car_speed_kmh: 44, wh_out: 2.95, wh_in: 1.62 }), // light cruising (real trip 4): battery, not petrol
+    seg(25, { car_speed_kmh: 100, wh_out: 40, fuel_ml: 30000 }),
+    seg(30, { car_speed_kmh: 100, wh_out: 1, fuel_ml: 29900 }), // fuel dropped
   ]).map((r) => r.mode);
-  assert.deepEqual(modes, [null, "battery", "regen", "petrol", "petrol", "battery", "petrol"]);
+  assert.deepEqual(modes, [null, "battery", "regen", "regen", "battery", "battery", "petrol"]);
 });
 
 test("dated tariff in the database overrides .env from its start date", async () => {

@@ -273,7 +273,7 @@ function TripMap({ id }: { id: number }) {
           <>
             <span><i style={{ background: MODE_COLOUR.battery }} /> battery</span>
             <span><i style={{ background: MODE_COLOUR.regen }} /> regen</span>
-            <span><i style={{ background: MODE_COLOUR.petrol }} /> petrol (inferred)</span>
+            <span><i style={{ background: MODE_COLOUR.petrol }} /> petrol (fuel level dropped)</span>
             <span><i style={{ background: MODE_COLOUR.none }} /> no data</span>
           </>
         ) : (
