@@ -88,6 +88,7 @@ export function openDb(path: string): Db {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 
@@ -105,4 +106,14 @@ export function kvSet(db: Db, key: string, value: unknown): void {
       JSON.stringify(value),
     );
   }
+}
+
+// Columns added after the first deploy. CREATE TABLE IF NOT EXISTS won't add them to an existing table.
+function migrate(db: Db) {
+  const add = (table: string, col: string, type: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+  };
+  add("charges", "last_charging_ts", "TEXT"); // last time the car reported CHARGING (or the SoC rose)
+  add("charges", "unplugged_ts", "TEXT"); // when the cable came out; end_ts is when charging stopped
 }

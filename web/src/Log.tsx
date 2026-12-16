@@ -23,6 +23,7 @@ type Charge = {
   id: number;
   start_ts: string;
   end_ts: string | null;
+  unplugged_ts: string | null;
   is_home: number | null;
   start_soc: number | null;
   end_soc: number | null;
@@ -147,6 +148,9 @@ export default function Log() {
                   <td>
                     {span(c.start_ts, c.end_ts)}
                     {!c.end_ts && <span className="badge">charging</span>}
+                    {c.unplugged_ts && c.unplugged_ts !== c.end_ts && (
+                      <div className="muted small">unplugged {when(c.unplugged_ts)}</div>
+                    )}
                   </td>
                   <td>{c.is_home === 1 ? "Home" : c.is_home === 0 ? "Away" : "?"}</td>
                   <td>{duration(c.start_ts, c.end_ts)}</td>

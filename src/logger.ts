@@ -5,7 +5,8 @@
 //             the parked position is stored when the trip ends (routes come from the in-car app).
 //  Parked   : engine + energy every IDLE_INTERVAL, location every few minutes
 //             (to catch EV-mode drives the engine flag might miss), fuel now and then.
-//  Charging : a session runs from the first CHARGING while plugged in until unplugged.
+//  Charging : a session runs from the first CHARGING while plugged in until unplugged. Its end_ts
+//             is the last time it was actually charging; unplugged_ts records the unplug.
 //             Pauses (IDLE / DONE / NO_POWER) inside it are ignored. Every rise in
 //             battery % is turned into kWh and billed to the tariff band it happened in.
 //  Refuel   : the fuel level rising by REFUEL_MIN_L or more between readings.
@@ -208,8 +209,19 @@ export class Logger {
 
     if (this.s.chargeId !== undefined && e.soc !== undefined && e.socTs !== this.s.lastSocTs) {
       const delta = this.s.lastSoc === undefined ? 0 : e.soc - this.s.lastSoc;
-      if (delta > 0) this.addEnergy(delta, e.socTs ? new Date(e.socTs) : this.now());
+      if (delta > 0) {
+        const at = e.socTs ? new Date(e.socTs) : this.now();
+        this.addEnergy(delta, at);
+        this.db
+          .prepare("UPDATE charges SET last_charging_ts = max(coalesce(last_charging_ts, ''), ?) WHERE id = ?")
+          .run(at.toISOString(), this.s.chargeId);
+      }
       this.db.prepare("UPDATE charges SET end_soc = ? WHERE id = ?").run(e.soc, this.s.chargeId);
+    }
+    if (this.s.chargeId !== undefined && e.connected && e.charging) {
+      this.db
+        .prepare("UPDATE charges SET last_charging_ts = max(coalesce(last_charging_ts, ''), ?) WHERE id = ?")
+        .run(this.now().toISOString(), this.s.chargeId);
     }
     if (e.soc !== undefined) {
       this.s.lastSoc = e.soc;
@@ -285,14 +297,19 @@ export class Logger {
 
   private closeCharge() {
     const id = this.s.chargeId!;
+    // Charging usually stops (full, or the cheap window ends) long before the cable comes out.
+    const unplugged = this.now().toISOString();
+    this.db
+      .prepare("UPDATE charges SET unplugged_ts = ?, end_ts = coalesce(last_charging_ts, ?) WHERE id = ?")
+      .run(unplugged, unplugged, id);
     const c = this.db.prepare("SELECT is_home, kwh_wall FROM charges WHERE id = ?").get(id) as any;
     const hasBands = (this.db.prepare("SELECT count(*) n FROM charge_bands WHERE charge_id = ?").get(id) as any).n > 0;
     if (c.is_home === 1 && (hasBands || c.kwh_wall === 0)) {
       const cost = (this.db.prepare("SELECT coalesce(sum(kwh_wall * rate_p), 0) c FROM charge_bands WHERE charge_id = ?").get(id) as any).c;
-      this.db.prepare("UPDATE charges SET end_ts = ?, cost_p = ?, cost_source = 'tariff', needs_cost = 0 WHERE id = ?").run(this.now().toISOString(), cost, id);
+      this.db.prepare("UPDATE charges SET cost_p = ?, cost_source = 'tariff', needs_cost = 0 WHERE id = ?").run(cost, id);
       this.log(`charge ${id} ended at home: ${c.kwh_wall.toFixed(2)} kWh, ${(cost / 100).toFixed(2)} GBP`);
     } else {
-      this.db.prepare("UPDATE charges SET end_ts = ?, needs_cost = 1 WHERE id = ?").run(this.now().toISOString(), id);
+      this.db.prepare("UPDATE charges SET needs_cost = 1 WHERE id = ?").run(id);
       this.log(`charge ${id} ended away/unknown: ${c.kwh_wall.toFixed(2)} kWh, needs a cost`);
     }
     this.s.chargeId = undefined;

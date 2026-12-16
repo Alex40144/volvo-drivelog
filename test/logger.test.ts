@@ -117,6 +117,9 @@ test("home charge with pauses becomes one session costed by band", async () => {
   const bands = db.prepare("SELECT * FROM charge_bands").all() as any[];
   assert.deepEqual(bands.map((b) => b.band), ["00:30-05:30"], "all energy fell in the cheap window");
   assert.ok(Math.abs(c.cost_p - c.kwh_wall * 8.5) < 1e-6);
+  // Charging stopped at 05:30 at the latest; the cable came out at 07:00.
+  assert.ok(c.end_ts <= "2026-12-15T05:30:00.000Z" && c.end_ts >= "2026-12-15T05:00:00.000Z", `charge end ${c.end_ts}`);
+  assert.ok(c.unplugged_ts >= "2026-12-15T07:00:00.000Z", `unplugged ${c.unplugged_ts}`);
   // API budget: 8 h idle should be far below 10k/day pro rata
   assert.ok(car.calls < 1200, `too many API calls: ${car.calls}`);
 });
