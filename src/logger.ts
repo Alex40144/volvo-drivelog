@@ -65,6 +65,12 @@ export class Logger {
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? ((m) => console.log(`${new Date().toISOString()} ${m}`));
     this.s = kvGet<State>(db, "state") ?? {};
+    // Bring the running cost of an open home charge up to date (e.g. after an upgrade).
+    db.prepare(
+      `UPDATE charges SET cost_p = (SELECT coalesce(sum(kwh_wall * rate_p), 0) FROM charge_bands b WHERE b.charge_id = charges.id),
+         cost_source = 'tariff'
+       WHERE end_ts IS NULL AND is_home = 1`,
+    ).run();
   }
 
   private save() {
@@ -268,6 +274,12 @@ export class Logger {
            ON CONFLICT(charge_id, band) DO UPDATE SET kwh_wall = kwh_wall + excluded.kwh_wall`,
         )
         .run(id, band, rate, kwhWall);
+    }
+    // Home charges show a running cost while still plugged in (finalised on unplug).
+    const c = this.db.prepare("SELECT is_home FROM charges WHERE id = ?").get(id) as any;
+    if (c?.is_home === 1) {
+      const cost = (this.db.prepare("SELECT coalesce(sum(kwh_wall * rate_p), 0) c FROM charge_bands WHERE charge_id = ?").get(id) as any).c;
+      this.db.prepare("UPDATE charges SET cost_p = ?, cost_source = 'tariff' WHERE id = ?").run(cost, id);
     }
   }
 

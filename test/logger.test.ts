@@ -89,6 +89,7 @@ test("tariff bands follow UK local time, including BST", () => {
 
 test("home charge with pauses becomes one session costed by band", async () => {
   const { car, db, run } = setup();
+  let midCost: number | null = null;
   // 00:00-00:30 scheduled; 00:30 charging at 1%/5min with a 4-min pause every 15 min; stop at 05:30 window end.
   await run(8 * 3600, (el) => {
     const local = car.t.getUTCHours() * 60 + car.t.getUTCMinutes();
@@ -100,7 +101,9 @@ test("home charge with pauses becomes one session costed by band", async () => {
       car.status = "DONE";
     }
     if (el >= 7 * 3600) car.connected = false; // unplugged in the morning
+    if (el === 3 * 3600) midCost = (db.prepare("SELECT cost_p FROM charges").get() as any)?.cost_p ?? null;
   });
+  assert.ok(midCost !== null && midCost > 0, "home charge shows a running cost while plugged in");
   const charges = db.prepare("SELECT * FROM charges").all() as any[];
   assert.equal(charges.length, 1, "pauses must not split the session");
   const c = charges[0];
