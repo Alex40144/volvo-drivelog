@@ -12,6 +12,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import { extname, join, normalize, resolve } from "node:path";
 import type { Db } from "./db.ts";
 import { storePoints } from "./ingest.ts";
+import { distanceM } from "./logger.ts";
 import { parseTariff } from "./tariff.ts";
 
 export type ServerOptions = {
@@ -213,15 +214,16 @@ export function tripWithCost(db: Db, t: any, usableKwh: number) {
     .prepare("SELECT ts, fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? AND fuel_ml > 0 ORDER BY ts")
     .all(...win) as { ts: string; fuel_ml: number }[];
   const carLitres = fuelBurnedL(fuelPts);
-  const litres =
-    carLitres != null
+  const energy = tripEnergy(db, ...win);
+  const litres = batteryOnly(energy?.net_kwh, km)
+    ? 0
+    : carLitres != null
       ? carLitres
       : t.end_fuel_l != null && t.start_fuel_l != null
         ? t.start_fuel_l - t.end_fuel_l >= FUEL_MIN_TRIP_ML / 1000
           ? t.start_fuel_l - t.end_fuel_l
           : 0
         : null;
-  const energy = tripEnergy(db, ...win);
   const socKwh = t.end_soc != null && t.start_soc != null ? (Math.max(0, t.start_soc - t.end_soc) / 100) * usableKwh : null;
   // Prefer the car's own power readings; fall back to the Volvo API's battery % change.
   const kwh = energy ? Math.max(0, energy.net_kwh) : socKwh;
@@ -258,6 +260,24 @@ export type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" |
 const FUEL_SMOOTH_MS = 30_000; // median of readings within +/- this of each point
 const FUEL_STEP_ML = 150; // smoothed drop that marks a stretch of route as petrol
 export const FUEL_MIN_TRIP_ML = 300; // smallest drop over a trip that counts as petrol burned
+// The gauge also makes clean multi-litre steps with the engine off (18 Dec: 20.6 -> 17.2 L in one
+// reading mid-drive on battery, and +/- 2-4 L between parks), so the fuel reading is only trusted
+// when the battery says the engine must have helped. Electric-only driving here takes ~0.2-0.3 kWh/km
+// from the battery; with the engine driving, the battery hardly falls.
+export const EV_ONLY_KWH_PER_KM = 0.15;
+
+/** True when the battery alone covers the distance, so any fuel-gauge drop is noise. */
+export function batteryOnly(netKwh: number | null | undefined, km: number | null | undefined): boolean {
+  return netKwh != null && km != null && km > 0.5 && netKwh / km >= EV_ONLY_KWH_PER_KM;
+}
+
+/** Net battery kWh and GPS km over a run of points, for batteryOnly(). */
+function pointsEnergy(pts: any[]): { kwh: number | null; km: number } {
+  const b = pts.filter((p) => p.battery_wh != null);
+  let m = 0;
+  for (let i = 1; i < pts.length; i++) m += distanceM(pts[i - 1], pts[i]);
+  return { kwh: b.length >= 2 ? (b[0].battery_wh - b[b.length - 1].battery_wh) / 1000 : null, km: m / 1000 };
+}
 
 /** Smoothed fuel level (ml) per point, or null where the car gave no usable reading. */
 export function smoothFuel(pts: { ts: string; fuel_ml?: number | null }[]): (number | null)[] {
@@ -293,7 +313,8 @@ export function fuelBurnedL(pts: { ts: string; fuel_ml?: number | null }[]): num
  */
 export function routeModes(pts: any[]): RoutePoint[] {
   const petrol = new Array<boolean>(pts.length).fill(false);
-  if (fuelBurnedL(pts)) {
+  const e = pointsEnergy(pts);
+  if (!batteryOnly(e.kwh, e.km) && fuelBurnedL(pts)) {
     const s = smoothFuel(pts);
     let ref: number | null = null;
     let refIdx = 0;

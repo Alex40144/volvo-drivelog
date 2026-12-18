@@ -309,7 +309,12 @@ test("trip energy comes from the car's power readings when present", async () =>
   db.prepare("UPDATE gps_points SET fuel_ml = 16000").run();
   const parkedJump = tripWithCost(db, { ...trip, start_fuel_l: 19.4, end_fuel_l: 16.0 }, 15);
   assert.equal(parkedJump.litres_used, 0);
-  db.prepare("UPDATE gps_points SET fuel_ml = 16000 - (strftime('%s', ts) - strftime('%s', '2026-12-17T07:57:00Z'))").run();
+  // 18 Dec: gauge stepped 20.6 -> 17.2 L mid-drive while the battery covered the whole trip.
+  db.prepare("UPDATE gps_points SET fuel_ml = CASE WHEN ts < '2026-12-17T08:05:00Z' THEN 20600 ELSE 17200 END").run();
+  db.prepare("UPDATE gps_points SET battery_wh = 11000 - (strftime('%s', ts) - strftime('%s', '2026-12-17T07:57:00Z')) * 3").run();
+  assert.equal(tripWithCost(db, trip, 15).litres_used, 0, "battery covered ~0.2 kWh/km: gauge step is noise");
+  // Engine driving: battery barely falls while fuel goes down.
+  db.prepare("UPDATE gps_points SET battery_wh = 11000, fuel_ml = 16000 - (strftime('%s', ts) - strftime('%s', '2026-12-17T07:57:00Z'))").run();
   assert.ok(tripWithCost(db, trip, 15).litres_used > 1, "in-car fuel drop during the drive counts");
 
   const { routeModes } = await import("../src/server.ts");
@@ -329,6 +334,9 @@ test("trip energy comes from the car's power readings when present", async () =>
     seg(i * 5, { car_speed_kmh: 100, wh_out: 1, fuel_ml: 30000 - Math.round((i * 5 * 100) / 36) }),
   );
   const em = routeModes(engine).map((r) => r.mode);
+  // Same fuel trace, but the battery fell 0.25 kWh/km over the 1.67 km route: electric, not petrol.
+  const evStep = engine.map((p, i) => ({ ...p, lat: i * 0.00014, battery_wh: 11000 - i * 3.5 }));
+  assert.ok(!routeModes(evStep).some((r) => r.mode === "petrol"), "battery-only drive isn't petrol");
   assert.ok(em.filter((m) => m === "petrol").length > 90, "most of an engine drive is petrol");
 
   // EV-only drive with a wobbling gauge and 0 readings at the ends (18 Dec false petrol).
