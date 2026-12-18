@@ -250,7 +250,7 @@ export function tripWithCost(db: Db, t: any, usableKwh: number) {
   };
 }
 
-export type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" | "petrol" | null };
+export type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" | "mixed" | "petrol" | null };
 
 // The in-car FUEL_LEVEL reading wobbles while driving (fuel sloshing, and the sender settling after
 // the car wakes) and can read 0 around ignition on/off, so a raw drop between two readings doesn't
@@ -258,7 +258,6 @@ export type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" |
 // Readings are smoothed over about a minute, and petrol only counts once the smoothed level has
 // fallen by a real amount.
 const FUEL_SMOOTH_MS = 30_000; // median of readings within +/- this of each point
-const FUEL_STEP_ML = 150; // smoothed drop that marks a stretch of route as petrol
 export const FUEL_MIN_TRIP_ML = 300; // smallest drop over a trip that counts as petrol burned
 // The gauge also makes clean multi-litre steps with the engine off (18 Dec: 20.6 -> 17.2 L in one
 // reading mid-drive on battery, and +/- 2-4 L between parks), so the fuel reading is only trusted
@@ -304,31 +303,49 @@ export function fuelBurnedL(pts: { ts: string; fuel_ml?: number | null }[]): num
   return drop >= FUEL_MIN_TRIP_ML ? drop / 1000 : 0;
 }
 
+// Route colouring. The fuel gauge falls in 0.2 L steps every 2-3 km under the engine and also jumps
+// and wobbles by 1-2 L on its own (18 Dec evening drive), so it can't say *where* petrol was used.
+// The battery can: on battery this car takes 0.15-0.3 kWh/km, under the engine 0.02-0.05 (it even
+// tops the battery up), and in between when the two share the work.
+const ROUTE_WINDOW_MS = 75_000; // battery use per km is judged over +/- this around each point
+const ROUTE_MIN_KM = 0.3; // too little distance in the window to judge (stopped, queueing)
+export const ENGINE_KWH_PER_KM = 0.06; // below this the engine is doing the driving
+
 /**
  * What powered the car between each GPS point and the one before it, from the in-car app's readings.
- * The car doesn't expose engine state, and town driving mixes draw and regen inside one 5 s
- * interval, so power alone can't tell petrol apart. Petrol is only marked where the car's own
- * (smoothed) fuel reading fell, and only on trips where it fell by a real amount overall.
- * Regen is where more went into the battery than came out.
+ * On a trip where petrol was used (fuel fell and the battery didn't cover the distance), each point
+ * is judged by the battery's use per km over about two and a half minutes around it: petrol below
+ * ENGINE_KWH_PER_KM, battery from EV_ONLY_KWH_PER_KM, mixed in between. Otherwise it's battery, or
+ * regen where more went into the battery than came out.
  */
 export function routeModes(pts: any[]): RoutePoint[] {
-  const petrol = new Array<boolean>(pts.length).fill(false);
   const e = pointsEnergy(pts);
-  if (!batteryOnly(e.kwh, e.km) && fuelBurnedL(pts)) {
-    const s = smoothFuel(pts);
-    let ref: number | null = null;
-    let refIdx = 0;
-    s.forEach((v, i) => {
-      if (v == null) return;
-      if (ref == null) {
-        ref = v;
-        refIdx = i;
-      } else if (v <= ref - FUEL_STEP_ML) {
-        for (let j = refIdx + 1; j <= i; j++) petrol[j] = true;
-        ref = v;
-        refIdx = i;
+  const usedPetrol = !batteryOnly(e.kwh, e.km) && !!fuelBurnedL(pts);
+  const engine: (RoutePoint["mode"] | undefined)[] = new Array(pts.length).fill(undefined);
+  if (usedPetrol) {
+    // cumulative distance (km) at each point, and points with a battery level
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distanceM(pts[i - 1], pts[i]) / 1000);
+    const t = pts.map((p) => Date.parse(p.ts));
+    const bat = pts.map((p, i) => ({ i, wh: p.battery_wh as number | null })).filter((b) => b.wh != null);
+    let lo = 0;
+    let hi = 0;
+    let last: RoutePoint["mode"] | undefined;
+    for (let i = 0; i < pts.length; i++) {
+      while (lo < bat.length - 1 && t[bat[lo].i] < t[i] - ROUTE_WINDOW_MS) lo++;
+      while (hi < bat.length - 1 && t[bat[hi + 1].i] <= t[i] + ROUTE_WINDOW_MS) hi++;
+      const a = bat[lo];
+      const z = bat[hi];
+      const km = a && z ? cum[z.i] - cum[a.i] : 0;
+      if (km >= ROUTE_MIN_KM) {
+        const rate = (a.wh! - z.wh!) / 1000 / km;
+        last = rate >= EV_ONLY_KWH_PER_KM ? "battery" : rate < ENGINE_KWH_PER_KM ? "petrol" : "mixed";
       }
-    });
+      engine[i] = last;
+    }
+    // stretches before the first judgeable window take its mode
+    const first = engine.find((m) => m != null);
+    for (let i = 0; i < pts.length && engine[i] == null; i++) engine[i] = first;
   }
   return pts.map((p, i) => {
     const prev = pts[i - 1];
@@ -336,8 +353,9 @@ export function routeModes(pts: any[]): RoutePoint[] {
     if (!prev || p.wh_out == null || p.wh_in == null) return { ...base, mode: null };
     const hours = (Date.parse(p.ts) - Date.parse(prev.ts)) / 3.6e6;
     if (hours <= 0 || hours > 0.25) return { ...base, mode: null };
-    const mode: RoutePoint["mode"] = petrol[i] ? "petrol" : p.wh_in > p.wh_out ? "regen" : "battery";
-    return { ...base, mode };
+    const m = engine[i];
+    if (m === "petrol" || m === "mixed") return { ...base, mode: m };
+    return { ...base, mode: p.wh_in > p.wh_out ? "regen" : "battery" };
   });
 }
 
@@ -439,7 +457,7 @@ export function startServer(db: Db, opts: ServerOptions): Server {
       if (!t) throw new HttpError(404, "no such trip");
       const [wFrom, wTo] = tripWindow(db, t);
       const pts = db
-        .prepare("SELECT ts, lat, lon, speed_ms, wh_out, wh_in, car_speed_kmh, fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? ORDER BY ts")
+        .prepare("SELECT ts, lat, lon, speed_ms, wh_out, wh_in, battery_wh, car_speed_kmh, fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? ORDER BY ts")
         .all(wFrom, wTo) as any[];
       return json(res, 200, routeModes(pts));
     }

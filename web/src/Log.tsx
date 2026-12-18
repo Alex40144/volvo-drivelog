@@ -27,8 +27,8 @@ type Trip = {
     battery_end_kwh: number | null;
   } | null;
 };
-type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" | "petrol" | null };
-const MODE_COLOUR = { battery: "#38bdf8", regen: "#22c55e", petrol: "#f97316", none: "#94a3b8" };
+type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" | "mixed" | "petrol" | null };
+const MODE_COLOUR = { battery: "#38bdf8", regen: "#22c55e", mixed: "#eab308", petrol: "#f97316", none: "#94a3b8" };
 type Charge = {
   id: number;
   start_ts: string;
@@ -273,7 +273,8 @@ function TripMap({ id }: { id: number }) {
           <>
             <span><i style={{ background: MODE_COLOUR.battery }} /> battery</span>
             <span><i style={{ background: MODE_COLOUR.regen }} /> regen</span>
-            <span><i style={{ background: MODE_COLOUR.petrol }} /> petrol (fuel level dropped)</span>
+            <span><i style={{ background: MODE_COLOUR.mixed }} /> petrol + battery</span>
+            <span><i style={{ background: MODE_COLOUR.petrol }} /> petrol</span>
             <span><i style={{ background: MODE_COLOUR.none }} /> no data</span>
           </>
         ) : (

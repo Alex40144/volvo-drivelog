@@ -329,9 +329,9 @@ test("trip energy comes from the car's power readings when present", async () =>
   ]).map((r) => r.mode);
   assert.deepEqual(modes, [null, "battery", "regen", "regen", "battery"]);
 
-  // Engine running: fuel falls ~100 ml every 36 s at motorway speed.
+  // Engine running: fuel falls ~100 ml every 36 s at motorway speed, battery steady.
   const engine = Array.from({ length: 120 }, (_, i) =>
-    seg(i * 5, { car_speed_kmh: 100, wh_out: 1, fuel_ml: 30000 - Math.round((i * 5 * 100) / 36) }),
+    seg(i * 5, { lat: i * 0.00125, car_speed_kmh: 100, wh_out: 1, battery_wh: 12000, fuel_ml: 30000 - Math.round((i * 5 * 100) / 36) }),
   );
   const em = routeModes(engine).map((r) => r.mode);
   // Same fuel trace, but the battery fell 0.25 kWh/km over the 1.67 km route: electric, not petrol.
@@ -348,6 +348,32 @@ test("trip energy comes from the car's power readings when present", async () =>
   assert.equal(fuelBurnedL(ev), 0);
   assert.equal(fuelBurnedL([seg(0, { fuel_ml: 30000 }), seg(5, { fuel_ml: 0 })]), null, "0 is no reading, not an empty tank");
   assert.ok(Math.abs(fuelBurnedL(engine)! - 1.6) < 0.1);
+
+  // 18 Dec evening (trip 10): battery at the start, engine on the motorway, the battery shared the
+  // work, then battery to the end while the gauge wobbled +/- 0.6 L. 5 s points.
+  let lat = 0, wh = 17500, fuel = 60000, ts = 0;
+  const evening: any[] = [];
+  const drive = (mins: number, kmh: number, kwhPerKm: number, mlPerKm: number, wobble = 0) => {
+    for (let k = 0; k < mins * 12; k++) {
+      const km = (kmh * 5) / 3600;
+      lat += km / 111.2;
+      wh -= kwhPerKm * km * 1000;
+      fuel -= mlPerKm * km;
+      evening.push(seg(ts, { lat, car_speed_kmh: kmh, wh_out: 10, wh_in: 2, battery_wh: Math.round(wh / 18) * 18,
+        fuel_ml: Math.round((fuel + (wobble && (k % 60 < 30 ? wobble : 0))) / 200) * 200 }));
+      ts += 5;
+    }
+  };
+  drive(10, 25, 0.23, 0); // battery
+  drive(50, 110, 0.03, 60); // engine
+  drive(30, 80, 0.1, 40); // mixed
+  drive(25, 60, 0.25, 0, 600); // battery, gauge wobbling
+  const ev10 = routeModes(evening).map((r) => r.mode);
+  const share = (from: number, to: number, m: string) => ev10.slice(from * 12, to * 12).filter((x) => x === m).length / ((to - from) * 12);
+  assert.ok(share(1, 9, "battery") > 0.9, "start on battery");
+  assert.ok(share(12, 58, "petrol") > 0.9, "motorway on petrol");
+  assert.ok(share(62, 88, "mixed") > 0.9, "shared stretch is mixed");
+  assert.ok(share(92, 115, "battery") > 0.9, "end on battery despite the gauge wobble");
 });
 
 test("dated tariff in the database overrides .env from its start date", async () => {
