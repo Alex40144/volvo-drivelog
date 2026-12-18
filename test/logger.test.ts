@@ -321,10 +321,25 @@ test("trip energy comes from the car's power readings when present", async () =>
     seg(10, { car_speed_kmh: 40, wh_in: 10 }), // charging while slowing: regen
     seg(15, { car_speed_kmh: 45, wh_out: 7.8, wh_in: 22.5 }), // regen then pull away in one interval (real trip 4): regen
     seg(20, { car_speed_kmh: 44, wh_out: 2.95, wh_in: 1.62 }), // light cruising (real trip 4): battery, not petrol
-    seg(25, { car_speed_kmh: 100, wh_out: 40, fuel_ml: 30000 }),
-    seg(30, { car_speed_kmh: 100, wh_out: 1, fuel_ml: 29900 }), // fuel dropped
   ]).map((r) => r.mode);
-  assert.deepEqual(modes, [null, "battery", "regen", "regen", "battery", "battery", "petrol"]);
+  assert.deepEqual(modes, [null, "battery", "regen", "regen", "battery"]);
+
+  // Engine running: fuel falls ~100 ml every 36 s at motorway speed.
+  const engine = Array.from({ length: 120 }, (_, i) =>
+    seg(i * 5, { car_speed_kmh: 100, wh_out: 1, fuel_ml: 30000 - Math.round((i * 5 * 100) / 36) }),
+  );
+  const em = routeModes(engine).map((r) => r.mode);
+  assert.ok(em.filter((m) => m === "petrol").length > 90, "most of an engine drive is petrol");
+
+  // EV-only drive with a wobbling gauge and 0 readings at the ends (18 Dec false petrol).
+  const wobble = [0, 0, 0, 30000, 29950, 29880, 30020, 29900, 29860, 29990, 30040, 29870, 29900, 29820, 29960, 0];
+  const ev = Array.from({ length: 120 }, (_, i) => seg(i * 5, { car_speed_kmh: 50, wh_out: 5, fuel_ml: wobble[i % wobble.length] }));
+  ev.push(seg(600, { wh_out: 5, fuel_ml: 0 }));
+  assert.ok(!routeModes(ev).some((r) => r.mode === "petrol"), "gauge noise isn't petrol");
+  const { fuelBurnedL } = await import("../src/server.ts");
+  assert.equal(fuelBurnedL(ev), 0);
+  assert.equal(fuelBurnedL([seg(0, { fuel_ml: 30000 }), seg(5, { fuel_ml: 0 })]), null, "0 is no reading, not an empty tank");
+  assert.ok(Math.abs(fuelBurnedL(engine)! - 1.6) < 0.1);
 });
 
 test("dated tariff in the database overrides .env from its start date", async () => {

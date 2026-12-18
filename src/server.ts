@@ -209,19 +209,17 @@ export function tripWithCost(db: Db, t: any, usableKwh: number) {
   // Prefer the in-car fuel reading taken during the drive. The Volvo API figures come from either
   // side of the trip, so a gauge change while parked (seen 16 Dec: 19.4 -> 16.0 L at the shop)
   // would otherwise count as petrol burned.
-  const carFuel = db
-    .prepare(
-      `SELECT count(fuel_ml) n,
-         (SELECT fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? AND fuel_ml IS NOT NULL ORDER BY ts LIMIT 1) first_ml,
-         (SELECT fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? AND fuel_ml IS NOT NULL ORDER BY ts DESC LIMIT 1) last_ml
-       FROM gps_points WHERE ts > ? AND ts <= ?`,
-    )
-    .get(...win, ...win, ...win) as any;
+  const fuelPts = db
+    .prepare("SELECT ts, fuel_ml FROM gps_points WHERE ts > ? AND ts <= ? AND fuel_ml > 0 ORDER BY ts")
+    .all(...win) as { ts: string; fuel_ml: number }[];
+  const carLitres = fuelBurnedL(fuelPts);
   const litres =
-    carFuel.n >= 2
-      ? Math.max(0, carFuel.first_ml - carFuel.last_ml) / 1000
+    carLitres != null
+      ? carLitres
       : t.end_fuel_l != null && t.start_fuel_l != null
-        ? Math.max(0, t.start_fuel_l - t.end_fuel_l)
+        ? t.start_fuel_l - t.end_fuel_l >= FUEL_MIN_TRIP_ML / 1000
+          ? t.start_fuel_l - t.end_fuel_l
+          : 0
         : null;
   const energy = tripEnergy(db, ...win);
   const socKwh = t.end_soc != null && t.start_soc != null ? (Math.max(0, t.start_soc - t.end_soc) / 100) * usableKwh : null;
@@ -252,21 +250,72 @@ export function tripWithCost(db: Db, t: any, usableKwh: number) {
 
 export type RoutePoint = { lat: number; lon: number; mode: "regen" | "battery" | "petrol" | null };
 
+// The in-car FUEL_LEVEL reading wobbles while driving (fuel sloshing, and the sender settling after
+// the car wakes) and can read 0 around ignition on/off, so a raw drop between two readings doesn't
+// mean the engine ran. 18 Dec: an electric-only morning drive was reported as using petrol.
+// Readings are smoothed over about a minute, and petrol only counts once the smoothed level has
+// fallen by a real amount.
+const FUEL_SMOOTH_MS = 30_000; // median of readings within +/- this of each point
+const FUEL_STEP_ML = 150; // smoothed drop that marks a stretch of route as petrol
+export const FUEL_MIN_TRIP_ML = 300; // smallest drop over a trip that counts as petrol burned
+
+/** Smoothed fuel level (ml) per point, or null where the car gave no usable reading. */
+export function smoothFuel(pts: { ts: string; fuel_ml?: number | null }[]): (number | null)[] {
+  const ok = pts
+    .map((p, i) => ({ i, t: Date.parse(p.ts), ml: p.fuel_ml }))
+    .filter((r): r is { i: number; t: number; ml: number } => r.ml != null && r.ml > 0 && !Number.isNaN(r.t));
+  const out: (number | null)[] = pts.map(() => null);
+  let lo = 0;
+  let hi = 0;
+  for (const r of ok) {
+    while (ok[lo].t < r.t - FUEL_SMOOTH_MS) lo++;
+    while (hi < ok.length && ok[hi].t <= r.t + FUEL_SMOOTH_MS) hi++;
+    const w = ok.slice(lo, hi).map((x) => x.ml).sort((a, b) => a - b);
+    out[r.i] = w.length % 2 ? w[(w.length - 1) / 2] : (w[w.length / 2 - 1] + w[w.length / 2]) / 2;
+  }
+  return out;
+}
+
+/** Litres of petrol burned over these in-car readings (0 below the noise floor), or null if too few. */
+export function fuelBurnedL(pts: { ts: string; fuel_ml?: number | null }[]): number | null {
+  const s = smoothFuel(pts).filter((v): v is number => v != null);
+  if (s.length < 2) return null;
+  const drop = s[0] - s[s.length - 1];
+  return drop >= FUEL_MIN_TRIP_ML ? drop / 1000 : 0;
+}
+
 /**
  * What powered the car between each GPS point and the one before it, from the in-car app's readings.
  * The car doesn't expose engine state, and town driving mixes draw and regen inside one 5 s
  * interval, so power alone can't tell petrol apart. Petrol is only marked where the car's own
- * fuel reading dropped. Regen is where more went into the battery than came out.
+ * (smoothed) fuel reading fell, and only on trips where it fell by a real amount overall.
+ * Regen is where more went into the battery than came out.
  */
 export function routeModes(pts: any[]): RoutePoint[] {
+  const petrol = new Array<boolean>(pts.length).fill(false);
+  if (fuelBurnedL(pts)) {
+    const s = smoothFuel(pts);
+    let ref: number | null = null;
+    let refIdx = 0;
+    s.forEach((v, i) => {
+      if (v == null) return;
+      if (ref == null) {
+        ref = v;
+        refIdx = i;
+      } else if (v <= ref - FUEL_STEP_ML) {
+        for (let j = refIdx + 1; j <= i; j++) petrol[j] = true;
+        ref = v;
+        refIdx = i;
+      }
+    });
+  }
   return pts.map((p, i) => {
     const prev = pts[i - 1];
     const base = { lat: p.lat, lon: p.lon };
     if (!prev || p.wh_out == null || p.wh_in == null) return { ...base, mode: null };
     const hours = (Date.parse(p.ts) - Date.parse(prev.ts)) / 3.6e6;
     if (hours <= 0 || hours > 0.25) return { ...base, mode: null };
-    const fuelDrop = prev.fuel_ml != null && p.fuel_ml != null && p.fuel_ml < prev.fuel_ml;
-    const mode: RoutePoint["mode"] = fuelDrop ? "petrol" : p.wh_in > p.wh_out ? "regen" : "battery";
+    const mode: RoutePoint["mode"] = petrol[i] ? "petrol" : p.wh_in > p.wh_out ? "regen" : "battery";
     return { ...base, mode };
   });
 }
